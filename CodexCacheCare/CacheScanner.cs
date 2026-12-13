@@ -4,7 +4,18 @@ using System.Text.RegularExpressions;
 
 namespace CodexCacheCare;
 
-internal enum CacheKind { Desktop, Backups, Models }
+internal enum CacheTarget { None = 0, Antigravity = 1, Codex = 2 }
+
+internal enum CacheKind
+{
+    None = 0,
+    Desktop = 1,
+    Backups = 2,
+    Models = 3,
+    AntigravityDesktop = 4,
+    AntigravityApp = 5,
+    AntigravityAgent = 6
+}
 
 internal sealed record CacheFile(CacheKind Kind, string Path, long Bytes, DateTime Created, DateTime Modified);
 internal sealed record ScanResult(List<CacheFile> Files, List<string> Skipped);
@@ -14,59 +25,97 @@ internal static class CacheScanner
     private static readonly string[] DesktopFolders =
         ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"];
 
+    private static readonly string[] AntigravityAppFolders =
+        ["CachedData", "CachedExtensionVSIXs", "logs"];
+
+    private static readonly string[] AntigravityAgentFolders =
+        ["cache", "crashes", "browser_recordings"];
+
     internal static ScanResult Scan(string codexHome, params string[] profiles)
     {
         var result = new ScanResult([], []);
         foreach (string profile in profiles.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            Inspect(profile, () =>
+            Inspect(result, profile, () =>
             {
                 foreach (string folder in Directory.EnumerateDirectories(profile))
                 {
                     string name = Path.GetFileName(folder);
                     if (DesktopFolders.Contains(name, StringComparer.OrdinalIgnoreCase))
-                        ScanFolder(folder, CacheKind.Desktop);
-                    else if (DesktopFolders.Any(cache => Regex.IsMatch(name,
-                        "^" + Regex.Escape(cache) + @"\.old-[0-9]{8}-[0-9]{6}-[0-9]{3}$",
-                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
-                        ScanFolder(folder, CacheKind.Backups);
+                        ScanFolder(result, folder, CacheKind.Desktop);
+                    else if (IsTimestampedBackup(name))
+                        ScanFolder(result, folder, CacheKind.Backups);
                 }
             });
         }
 
-        AddFile(Path.Combine(codexHome, "models_cache.json"), CacheKind.Models);
+        AddFile(result, Path.Combine(codexHome, "models_cache.json"), CacheKind.Models);
         return result;
+    }
 
-        void ScanFolder(string path, CacheKind kind)
+    internal static ScanResult ScanAntigravity(string agyProfile, string geminiAgyHome)
+    {
+        var result = new ScanResult([], []);
+
+        Inspect(result, agyProfile, () =>
         {
-            Inspect(path, () =>
+            foreach (string folder in Directory.EnumerateDirectories(agyProfile))
             {
-                foreach (string file in Directory.EnumerateFiles(path))
-                    AddFile(file, kind);
-                foreach (string folder in Directory.EnumerateDirectories(path))
-                    ScanFolder(folder, kind);
-            });
-        }
-
-        void AddFile(string path, CacheKind kind) => Inspect(path, () =>
-        {
-            var file = new FileInfo(path);
-            if ((file.Attributes & FileAttributes.Directory) == 0)
-                result.Files.Add(new(kind, path, file.Length, file.CreationTimeUtc, file.LastWriteTimeUtc));
+                string name = Path.GetFileName(folder);
+                if (DesktopFolders.Contains(name, StringComparer.OrdinalIgnoreCase) || IsTimestampedBackup(name))
+                    ScanFolder(result, folder, CacheKind.AntigravityDesktop);
+                else if (AntigravityAppFolders.Contains(name, StringComparer.OrdinalIgnoreCase))
+                    ScanFolder(result, folder, CacheKind.AntigravityApp);
+            }
         });
 
-        void Inspect(string path, Action action)
+        Inspect(result, geminiAgyHome, () =>
         {
-            try
+            foreach (string folder in Directory.EnumerateDirectories(geminiAgyHome))
             {
-                EnsurePhysicalPath(path);
-                action();
+                string name = Path.GetFileName(folder);
+                if (AntigravityAgentFolders.Contains(name, StringComparer.OrdinalIgnoreCase))
+                    ScanFolder(result, folder, CacheKind.AntigravityAgent);
             }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                result.Skipped.Add(path);
-            }
+        });
+
+        return result;
+    }
+
+    private static bool IsTimestampedBackup(string name) =>
+        DesktopFolders.Any(cache => Regex.IsMatch(name,
+            "^" + Regex.Escape(cache) + @"\.old-[0-9]{8}-[0-9]{6}-[0-9]{3}$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+
+    private static void ScanFolder(ScanResult result, string path, CacheKind kind)
+    {
+        Inspect(result, path, () =>
+        {
+            foreach (string file in Directory.EnumerateFiles(path))
+                AddFile(result, file, kind);
+            foreach (string folder in Directory.EnumerateDirectories(path))
+                ScanFolder(result, folder, kind);
+        });
+    }
+
+    private static void AddFile(ScanResult result, string path, CacheKind kind) => Inspect(result, path, () =>
+    {
+        var file = new FileInfo(path);
+        if ((file.Attributes & FileAttributes.Directory) == 0)
+            result.Files.Add(new(kind, path, file.Length, file.CreationTimeUtc, file.LastWriteTimeUtc));
+    });
+
+    private static void Inspect(ScanResult result, string path, Action action)
+    {
+        try
+        {
+            EnsurePhysicalPath(path);
+            action();
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            result.Skipped.Add(path);
         }
     }
 
@@ -80,7 +129,7 @@ internal static class CacheScanner
         file.Delete();
     }
 
-    internal static bool CodexIsRunning()
+    internal static bool IsTargetRunning(CacheTarget target)
     {
         foreach (Process process in Process.GetProcesses())
         {
@@ -89,9 +138,19 @@ internal static class CacheScanner
                 string name;
                 try { name = process.ProcessName; }
                 catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { continue; }
-                if (name.Equals("codex", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("codex-app-server", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("codex-cli", StringComparison.OrdinalIgnoreCase))
+
+                bool matches = target switch
+                {
+                    CacheTarget.Antigravity =>
+                        name.Equals("Antigravity", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("language_server", StringComparison.OrdinalIgnoreCase),
+                    CacheTarget.Codex =>
+                        name.Equals("codex", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("codex-app-server", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("codex-cli", StringComparison.OrdinalIgnoreCase),
+                    _ => false
+                };
+                if (matches)
                     return true;
             }
         }
