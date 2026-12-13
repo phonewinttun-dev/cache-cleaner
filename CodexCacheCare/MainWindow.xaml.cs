@@ -147,7 +147,7 @@ public sealed partial class MainWindow : Window
             label.Children.Add(title);
             label.Children.Add(description);
 
-            var check = new CheckBox { Content = label, IsEnabled = files.Length > 0, Padding = new Thickness(0, 7, 0, 7) };
+            var check = new CheckBox { Content = label, IsEnabled = files.Length > 0, Padding = new Thickness(12, 7, 0, 7) };
             AutomationProperties.SetName(check, $"{group.Title}, {files.Length} files, {size}");
             AutomationProperties.SetHelpText(check, group.Description);
             check.Checked += (_, _) => UpdateSelection();
@@ -209,9 +209,9 @@ public sealed partial class MainWindow : Window
             var logo = new Image
             {
                 Width = 44, Height = 44, HorizontalAlignment = HorizontalAlignment.Left,
-                Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri("ms-appx:///Assets/Codex.png"))
+                Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri("ms-appx:///Assets/CacheCare.png"))
             };
-            AutomationProperties.SetName(logo, "Cache Care logo");
+            AutomationProperties.SetName(logo, "CacheCare logo");
             summary.Children.Add(logo);
             foreach (var group in groups.Where(group => group.Target == target))
             {
