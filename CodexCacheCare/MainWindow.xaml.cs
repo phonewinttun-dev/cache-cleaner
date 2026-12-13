@@ -7,14 +7,18 @@ namespace CodexCacheCare;
 
 public sealed partial class MainWindow : Window
 {
-    private readonly (CacheKind Kind, string Title, string Description)[] groups =
+    private readonly (CacheTarget Target, CacheKind Kind, string Title, string Description)[] groups =
     [
-        (CacheKind.Desktop, "Desktop cache", "Cached web content, scripts and graphics."),
-        (CacheKind.Backups, "Previous cache copies", "Timestamped backups of desktop cache folders."),
-        (CacheKind.Models, "Model catalog", "Cached model metadata from Codex home.")
+        (CacheTarget.Antigravity, CacheKind.AntigravityDesktop, "Desktop cache", "Cached web content, scripts, graphics and timestamped backups."),
+        (CacheTarget.Antigravity, CacheKind.AntigravityApp, "App & extension cache", "Cached V8 code data, extension packages and application logs."),
+        (CacheTarget.Antigravity, CacheKind.AntigravityAgent, "Agent runtime cache", "Rebuildable Antigravity runtime cache, crash dumps and browser recordings."),
+        (CacheTarget.Codex, CacheKind.Desktop, "Desktop cache", "Cached web content, scripts and graphics."),
+        (CacheTarget.Codex, CacheKind.Backups, "Previous cache copies", "Timestamped backups of desktop cache folders."),
+        (CacheTarget.Codex, CacheKind.Models, "Model catalog", "Cached model metadata from Codex home.")
     ];
 
     private readonly Dictionary<CacheKind, CheckBox> choices = [];
+    private CacheTarget activeTarget = CacheTarget.Antigravity;
     private ScanResult scan = new([], []);
     private bool hasScan;
 
@@ -23,8 +27,48 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         if (AppWindow.Presenter is OverlappedPresenter presenter)
             presenter.Maximize();
+        ApplyTargetCopy();
         RenderScan();
     }
+
+    private void TargetChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (sender.SelectedItem is null)
+            return;
+
+        CacheTarget nextTarget = sender.SelectedItem == CodexTab ? CacheTarget.Codex : CacheTarget.Antigravity;
+        if (nextTarget == activeTarget)
+            return;
+
+        activeTarget = nextTarget;
+        scan = new([], []);
+        hasScan = false;
+        ScanButton.Content = "Scan cache";
+        Total.Text = "—";
+        FileCount.Text = "Scan to calculate cache size.";
+        ApplyTargetCopy();
+        RenderScan();
+        ShowStatus("Ready to scan", $"Scan {TargetName(activeTarget)} cache to see available files and sizes.");
+    }
+
+    private void ApplyTargetCopy()
+    {
+        if (activeTarget == CacheTarget.Antigravity)
+        {
+            HeaderTitle.Text = "Antigravity Cache Care";
+            Subtitle.Text = "Find rebuildable Antigravity files and choose what to clear.";
+            ProtectedData.Text = "Conversations, brain artifacts, knowledge, settings, browser storage and MCP configuration are outside the cleanup scope.";
+        }
+        else
+        {
+            HeaderTitle.Text = "Codex Cache Care";
+            Subtitle.Text = "Find rebuildable Codex files and choose what to clear.";
+            ProtectedData.Text = "Chats, credentials, settings and project files are outside the cleanup scope.";
+        }
+    }
+
+    private static string TargetName(CacheTarget target) =>
+        target == CacheTarget.Antigravity ? "Antigravity" : "Codex";
 
     private void LayoutChanged(object sender, SizeChangedEventArgs e)
     {
@@ -36,13 +80,22 @@ public sealed partial class MainWindow : Window
         Grid.SetColumn(Overview, wide ? 1 : 0);
     }
 
-    private static ScanResult ScanCache()
+    private static ScanResult ScanCache(CacheTarget target)
     {
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        if (target == CacheTarget.Antigravity)
+        {
+            return CacheScanner.ScanAntigravity(
+                Path.Combine(roaming, "Antigravity"),
+                Path.Combine(userProfile, ".gemini", "antigravity"));
+        }
+
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string? configuredHome = Environment.GetEnvironmentVariable("CODEX_HOME");
         string home = string.IsNullOrWhiteSpace(configuredHome)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex")
+            ? Path.Combine(userProfile, ".codex")
             : Path.GetFullPath(configuredHome);
 
         return CacheScanner.Scan(home, Path.Combine(roaming, "Codex"),
@@ -52,11 +105,12 @@ public sealed partial class MainWindow : Window
 
     private async void ScanClicked(object sender, RoutedEventArgs e)
     {
+        var target = activeTarget;
         SetBusy(true);
-        ShowStatus("Scanning cache", "Reading file metadata in known Codex cache locations.");
+        ShowStatus("Scanning cache", $"Reading file metadata in known {TargetName(target)} cache locations.");
         try
         {
-            scan = await Task.Run(ScanCache);
+            scan = await Task.Run(() => ScanCache(target));
             hasScan = true;
             ScanButton.Content = "Scan again";
             Total.Text = FormatSize(scan.Files.Sum(file => file.Bytes));
@@ -83,7 +137,7 @@ public sealed partial class MainWindow : Window
     {
         Categories.Children.Clear();
         choices.Clear();
-        foreach (var group in groups)
+        foreach (var group in groups.Where(group => group.Target == activeTarget))
         {
             var files = scan.Files.Where(file => file.Kind == group.Kind).ToArray();
             string size = FormatSize(files.Sum(file => file.Bytes));
@@ -93,7 +147,7 @@ public sealed partial class MainWindow : Window
             label.Children.Add(title);
             label.Children.Add(description);
 
-            var check = new CheckBox { Content = label, IsEnabled = files.Length > 0, Padding = new Thickness(0, 7, 0, 7) };
+            var check = new CheckBox { Content = label, IsEnabled = files.Length > 0, Padding = new Thickness(12, 7, 0, 7) };
             AutomationProperties.SetName(check, $"{group.Title}, {files.Length} files, {size}");
             AutomationProperties.SetHelpText(check, group.Description);
             check.Checked += (_, _) => UpdateSelection();
@@ -131,7 +185,7 @@ public sealed partial class MainWindow : Window
     }
 
     private CacheFile[] SelectedFiles() =>
-        scan.Files.Where(file => choices[file.Kind].IsChecked == true).ToArray();
+        scan.Files.Where(file => choices.TryGetValue(file.Kind, out var check) && check.IsChecked == true).ToArray();
 
     private void UpdateSelection()
     {
@@ -147,6 +201,7 @@ public sealed partial class MainWindow : Window
         if (files.Length == 0)
             return;
 
+        var target = activeTarget;
         SetBusy(true);
         try
         {
@@ -154,11 +209,11 @@ public sealed partial class MainWindow : Window
             var logo = new Image
             {
                 Width = 44, Height = 44, HorizontalAlignment = HorizontalAlignment.Left,
-                Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri("ms-appx:///Assets/Codex.png"))
+                Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri("ms-appx:///Assets/CacheCare.png"))
             };
-            AutomationProperties.SetName(logo, "Codex logo");
+            AutomationProperties.SetName(logo, "CacheCare logo");
             summary.Children.Add(logo);
-            foreach (var group in groups)
+            foreach (var group in groups.Where(group => group.Target == target))
             {
                 var selected = files.Where(file => file.Kind == group.Kind).ToArray();
                 if (selected.Length > 0)
@@ -168,24 +223,27 @@ public sealed partial class MainWindow : Window
                         TextWrapping = TextWrapping.Wrap
                     });
             }
+            string closeInstruction = target == CacheTarget.Antigravity
+                ? "Close Antigravity before clearing."
+                : "Close Codex and any Codex CLI sessions before clearing.";
             summary.Children.Add(new TextBlock
             {
-                Text = "This permanently deletes the selected cache files. Close Codex and any Codex CLI sessions before clearing.",
+                Text = $"This permanently deletes the selected cache files. {closeInstruction}",
                 TextWrapping = TextWrapping.Wrap
             });
 
             var dialog = new ContentDialog
             {
-                XamlRoot = Root.XamlRoot, Title = "Clear selected cache?", Content = summary,
+                XamlRoot = Root.XamlRoot, Title = $"Clear selected {TargetName(target)} cache?", Content = summary,
                 PrimaryButtonText = "Clear cache", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
             };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary)
                 return;
 
-            ShowStatus("Clearing cache", "Checking that Codex is closed and the selected files match the scan.");
+            ShowStatus("Clearing cache", $"Checking that {TargetName(target)} is closed and the selected files match the scan.");
             var result = await Task.Run(() =>
             {
-                if (CacheScanner.CodexIsRunning())
+                if (CacheScanner.IsTargetRunning(target))
                     return (Running: true, Removed: 0, Bytes: 0L);
 
                 int removed = 0;
@@ -202,7 +260,10 @@ public sealed partial class MainWindow : Window
 
             if (result.Running)
             {
-                ShowStatus("Codex is still running", "Exit Codex and any Codex CLI sessions, then try again.",
+                ShowStatus($"{TargetName(target)} is still running",
+                    target == CacheTarget.Antigravity
+                        ? "Exit Antigravity, then try again."
+                        : "Exit Codex and any Codex CLI sessions, then try again.",
                     InfoBarSeverity.Warning);
                 return;
             }
@@ -223,6 +284,7 @@ public sealed partial class MainWindow : Window
     private void SetBusy(bool busy)
     {
         ScanButton.IsEnabled = !busy;
+        TargetSelector.IsEnabled = !busy;
         Categories.IsHitTestVisible = !busy;
         UpdateSelection();
     }

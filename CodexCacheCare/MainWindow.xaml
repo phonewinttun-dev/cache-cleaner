@@ -1,7 +1,7 @@
 <Window x:Class="CodexCacheCare.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="Codex Cache Care">
+    Title="CacheCare">
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
@@ -18,23 +18,32 @@
                    BasedOn="{StaticResource BodyStrongTextBlockStyle}" />
         </Grid.Resources>
 
-        <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <StackPanel MaxWidth="1280" Padding="32,36,32,28" Spacing="24">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      HorizontalScrollMode="Disabled">
+            <Grid>
+                <StackPanel MaxWidth="1280" Padding="32,36,32,28" Spacing="24">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
                     <Image Width="64" Height="64" VerticalAlignment="Center"
-                           Source="ms-appx:///Assets/Codex.png" AutomationProperties.Name="Codex logo" />
+                           Source="ms-appx:///Assets/CacheCare.png" AutomationProperties.Name="CacheCare logo" />
                     <StackPanel Grid.Column="1" Spacing="6">
-                        <TextBlock Text="Codex Cache Care" Style="{StaticResource TitleLargeTextBlockStyle}"
+                        <TextBlock x:Name="HeaderTitle" Text="Antigravity Cache Care" Style="{StaticResource TitleLargeTextBlockStyle}"
                                    TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" />
-                        <TextBlock Text="Find rebuildable Codex files and choose what to clear."
+                        <TextBlock x:Name="Subtitle" Text="Find rebuildable Antigravity files and choose what to clear."
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                     </StackPanel>
                     <Button x:Name="ScanButton" Grid.Column="2" Content="Scan cache"
                             VerticalAlignment="Center" Click="ScanClicked" />
                 </Grid>
 
+                <SelectorBar x:Name="TargetSelector" SelectionChanged="TargetChanged"
+                             AutomationProperties.Name="Target application">
+                    <SelectorBarItem x:Name="AntigravityTab" Text="Antigravity" IsSelected="True" />
+                    <SelectorBarItem x:Name="CodexTab" Text="Codex" />
+                </SelectorBar>
+
                 <InfoBar x:Name="Status" IsClosable="False" IsOpen="True"
-                         Title="Ready to scan" Message="Scan cache to see available files and sizes." />
+                         Title="Ready to scan" Message="Scan Antigravity cache to see available files and sizes." />
 
                 <Grid x:Name="Dashboard" RowDefinitions="Auto,Auto" RowSpacing="16">
                     <Grid.ColumnDefinitions>
@@ -71,13 +80,14 @@
                             <StackPanel Spacing="6">
                                 <TextBlock Text="Protected data" Style="{StaticResource BodyStrongTextBlockStyle}"
                                            AutomationProperties.HeadingLevel="Level2" />
-                                <TextBlock Text="Chats, credentials, settings and project files are outside the cleanup scope."
+                                <TextBlock x:Name="ProtectedData" Text="Conversations, brain artifacts, knowledge, settings, browser storage and MCP configuration are outside the cleanup scope."
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
                 </Grid>
             </StackPanel>
+            </Grid>
         </ScrollViewer>
 
         <Border Grid.Row="1" BorderThickness="0,1,0,0"
