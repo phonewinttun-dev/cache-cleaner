@@ -1,10 +1,18 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
 namespace CodexCacheCare;
 
-internal enum CacheTarget { None = 0, Antigravity = 1, Codex = 2 }
+internal enum CacheTarget
+{
+    None = 0,
+    Antigravity = 1,
+    Codex = 2,
+    System = 3,
+    Developer = 4
+}
 
 internal enum CacheKind
 {
@@ -14,71 +22,263 @@ internal enum CacheKind
     Models = 3,
     AntigravityDesktop = 4,
     AntigravityApp = 5,
-    AntigravityAgent = 6
+    AntigravityAgent = 6,
+    AntigravityWorktrees = 7,
+    AntigravityIndexedDb = 8,
+    SystemUserTemp = 9,
+    SystemWindowsTemp = 10,
+    SystemWindowsUpdate = 11,
+    SystemCrashAndWer = 12,
+    SystemRecycleBin = 13,
+    DevNuGet = 14,
+    DevNpm = 15,
+    DevGradle = 16,
+    DevMaven = 17,
+    DevPip = 18
 }
 
-internal sealed record CacheFile(CacheKind Kind, string Path, long Bytes, DateTime Created, DateTime Modified);
-internal sealed record ScanResult(List<CacheFile> Files, List<string> Skipped);
+internal sealed record CacheFile(CacheKind Kind, string Path, string RootPath, long Bytes, DateTime Created, DateTime Modified);
+internal sealed record RecycleBinStats(long ItemCount, long Bytes);
+internal sealed record ScanResult(List<CacheFile> Files, List<string> Skipped, RecycleBinStats? RecycleBin = null);
+internal sealed record OperationProgress(string Phase, int ProcessedItems, int TotalItems, long BytesProcessed);
+internal sealed record CleanupOutcome(
+    bool TargetRunning,
+    bool Cancelled,
+    int RemovedFiles,
+    long RemovedBytes,
+    int SkippedFiles,
+    long SkippedBytes,
+    int PrunedDirectories,
+    bool RecycleBinEmptied);
+internal sealed record DriveSpaceInfo(string DriveName, long TotalBytes, long FreeBytes, long UsedBytes, double UsedPercent);
 
 internal static class CacheScanner
 {
+    private const long ProgressThrottleMs = 100;
+    private const uint SherbNoConfirmation = 0x00000001;
+    private const uint SherbNoProgressUi = 0x00000002;
+    private const uint SherbNoSound = 0x00000004;
+    private const int HResultUnexpected = unchecked((int)0x8000FFFF);
+
+    internal static readonly string[] RecycleBinDrives = ["C:\\", "D:\\"];
+
     private static readonly string[] DesktopFolders =
         ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"];
 
+    private static readonly string[] AntigravityExtraDesktopFolders =
+        ["GrShaderCache", "ShaderCache"];
+
+    private static readonly string[] AntigravityPartitionCacheFolders =
+        ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "Shared Dictionary"];
+
     private static readonly string[] AntigravityAppFolders =
-        ["CachedData", "CachedExtensionVSIXs", "logs"];
+        ["CachedData", "CachedExtensionVSIXs", "logs", "Crashpad"];
 
     private static readonly string[] AntigravityAgentFolders =
-        ["cache", "crashes", "browser_recordings"];
+        ["cache", "crashes", "browser_recordings", "log"];
 
-    internal static ScanResult Scan(string codexHome, params string[] profiles)
+    private sealed class ScanContext(ScanResult result, IProgress<OperationProgress>? progress, CancellationToken token)
+    {
+        public ScanResult Result { get; } = result;
+        public CancellationToken Token { get; } = token;
+        public long BytesFound;
+        private long lastReportMs = Environment.TickCount64;
+
+        public void Report(string phase, bool force = false)
+        {
+            if (progress is null) return;
+            long now = Environment.TickCount64;
+            if (!force && now - lastReportMs < ProgressThrottleMs) return;
+            lastReportMs = now;
+            progress.Report(new OperationProgress(phase, Result.Files.Count, 0, BytesFound));
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    private struct ShQueryRbInfo
+    {
+        public int CbSize;
+        public long Size;
+        public long NumItems;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHQueryRecycleBinW(string? pszRootPath, ref ShQueryRbInfo pSHQueryRBInfo);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHEmptyRecycleBinW(IntPtr hwnd, string? pszRootPath, uint dwFlags);
+
+    internal static ScanResult Scan(string codexHome, params string[] profiles) =>
+        ScanCodex(codexHome, profiles);
+
+    internal static ScanResult ScanCodex(
+        string codexHome,
+        string[] profiles,
+        IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default)
     {
         var result = new ScanResult([], []);
+        var ctx = new ScanContext(result, progress, cancellationToken);
+
         foreach (string profile in profiles.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            Inspect(result, profile, () =>
+            ctx.Token.ThrowIfCancellationRequested();
+            InspectRoot(ctx, profile, () =>
             {
-                foreach (string folder in Directory.EnumerateDirectories(profile))
+                foreach (var entry in new DirectoryInfo(profile).EnumerateDirectories())
                 {
-                    string name = Path.GetFileName(folder);
-                    if (DesktopFolders.Contains(name, StringComparer.OrdinalIgnoreCase))
-                        ScanFolder(result, folder, CacheKind.Desktop);
-                    else if (IsTimestampedBackup(name))
-                        ScanFolder(result, folder, CacheKind.Backups);
+                    ctx.Token.ThrowIfCancellationRequested();
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        result.Skipped.Add(entry.FullName);
+                        continue;
+                    }
+
+                    if (DesktopFolders.Contains(entry.Name, StringComparer.OrdinalIgnoreCase))
+                        ScanFolder(ctx, entry.FullName, entry.FullName, CacheKind.Desktop);
+                    else if (IsTimestampedBackup(entry.Name))
+                        ScanFolder(ctx, entry.FullName, entry.FullName, CacheKind.Backups);
                 }
             });
         }
 
-        AddFile(result, Path.Combine(codexHome, "models_cache.json"), CacheKind.Models);
+        string modelPath = Path.Combine(codexHome, "models_cache.json");
+        AddSingleFile(ctx, modelPath, codexHome, CacheKind.Models);
+        ctx.Report("Scan complete", force: true);
         return result;
     }
 
-    internal static ScanResult ScanAntigravity(string agyProfile, string geminiAgyHome)
+    internal static ScanResult ScanAntigravity(
+        string agyProfile,
+        string geminiAgyHome,
+        IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default)
     {
         var result = new ScanResult([], []);
+        var ctx = new ScanContext(result, progress, cancellationToken);
 
-        Inspect(result, agyProfile, () =>
+        InspectRoot(ctx, agyProfile, () =>
         {
-            foreach (string folder in Directory.EnumerateDirectories(agyProfile))
+            foreach (var entry in new DirectoryInfo(agyProfile).EnumerateDirectories())
             {
-                string name = Path.GetFileName(folder);
-                if (DesktopFolders.Contains(name, StringComparer.OrdinalIgnoreCase) || IsTimestampedBackup(name))
-                    ScanFolder(result, folder, CacheKind.AntigravityDesktop);
-                else if (AntigravityAppFolders.Contains(name, StringComparer.OrdinalIgnoreCase))
-                    ScanFolder(result, folder, CacheKind.AntigravityApp);
+                ctx.Token.ThrowIfCancellationRequested();
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    result.Skipped.Add(entry.FullName);
+                    continue;
+                }
+
+                if (DesktopFolders.Contains(entry.Name, StringComparer.OrdinalIgnoreCase) ||
+                    AntigravityExtraDesktopFolders.Contains(entry.Name, StringComparer.OrdinalIgnoreCase) ||
+                    IsTimestampedBackup(entry.Name))
+                {
+                    ScanFolder(ctx, entry.FullName, entry.FullName, CacheKind.AntigravityDesktop);
+                }
+                else if (AntigravityAppFolders.Contains(entry.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    ScanFolder(ctx, entry.FullName, entry.FullName, CacheKind.AntigravityApp);
+                }
+                else if (entry.Name.Equals("Partitions", StringComparison.OrdinalIgnoreCase))
+                {
+                    ScanAntigravityPartitions(ctx, entry.FullName);
+                }
             }
         });
 
-        Inspect(result, geminiAgyHome, () =>
+        InspectRoot(ctx, geminiAgyHome, () =>
         {
-            foreach (string folder in Directory.EnumerateDirectories(geminiAgyHome))
+            foreach (var entry in new DirectoryInfo(geminiAgyHome).EnumerateDirectories())
             {
-                string name = Path.GetFileName(folder);
-                if (AntigravityAgentFolders.Contains(name, StringComparer.OrdinalIgnoreCase))
-                    ScanFolder(result, folder, CacheKind.AntigravityAgent);
+                ctx.Token.ThrowIfCancellationRequested();
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    result.Skipped.Add(entry.FullName);
+                    continue;
+                }
+
+                if (AntigravityAgentFolders.Contains(entry.Name, StringComparer.OrdinalIgnoreCase))
+                    ScanFolder(ctx, entry.FullName, entry.FullName, CacheKind.AntigravityAgent);
+                else if (entry.Name.Equals("worktrees", StringComparison.OrdinalIgnoreCase))
+                    ScanFolder(ctx, entry.FullName, entry.FullName, CacheKind.AntigravityWorktrees);
             }
         });
 
+        ctx.Report("Scan complete", force: true);
+        return result;
+    }
+
+    private static void ScanAntigravityPartitions(ScanContext ctx, string partitionsDir)
+    {
+        foreach (var partition in new DirectoryInfo(partitionsDir).EnumerateDirectories())
+        {
+            ctx.Token.ThrowIfCancellationRequested();
+            if ((partition.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                ctx.Result.Skipped.Add(partition.FullName);
+                continue;
+            }
+
+            InspectRoot(ctx, partition.FullName, () =>
+            {
+                foreach (var sub in partition.EnumerateDirectories())
+                {
+                    ctx.Token.ThrowIfCancellationRequested();
+                    if ((sub.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        ctx.Result.Skipped.Add(sub.FullName);
+                        continue;
+                    }
+
+                    if (AntigravityPartitionCacheFolders.Contains(sub.Name, StringComparer.OrdinalIgnoreCase))
+                        ScanFolder(ctx, sub.FullName, sub.FullName, CacheKind.AntigravityDesktop);
+                    else if (sub.Name.Equals("IndexedDB", StringComparison.OrdinalIgnoreCase))
+                        ScanFolder(ctx, sub.FullName, sub.FullName, CacheKind.AntigravityIndexedDb);
+                }
+            });
+        }
+    }
+
+    internal static ScanResult ScanSystem(
+        IEnumerable<(CacheKind Kind, string Path)> roots,
+        bool includeRecycleBin = true,
+        IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = new ScanResult([], []);
+        var ctx = new ScanContext(result, progress, cancellationToken);
+
+        foreach (var (kind, path) in roots)
+        {
+            ctx.Token.ThrowIfCancellationRequested();
+            InspectRoot(ctx, path, () => ScanFolder(ctx, path, path, kind));
+        }
+
+        RecycleBinStats? recycleBin = null;
+        if (includeRecycleBin)
+        {
+            ctx.Token.ThrowIfCancellationRequested();
+            recycleBin = QueryRecycleBin(RecycleBinDrives);
+        }
+
+        ctx.Report("Scan complete", force: true);
+        return result with { RecycleBin = recycleBin };
+    }
+
+    internal static ScanResult ScanDeveloper(
+        IEnumerable<(CacheKind Kind, string Path)> roots,
+        IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = new ScanResult([], []);
+        var ctx = new ScanContext(result, progress, cancellationToken);
+
+        foreach (var (kind, path) in roots)
+        {
+            ctx.Token.ThrowIfCancellationRequested();
+            InspectRoot(ctx, path, () => ScanFolder(ctx, path, path, kind));
+        }
+
+        ctx.Report("Scan complete", force: true);
         return result;
     }
 
@@ -87,46 +287,295 @@ internal static class CacheScanner
             "^" + Regex.Escape(cache) + @"\.old-[0-9]{8}-[0-9]{6}-[0-9]{3}$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
 
-    private static void ScanFolder(ScanResult result, string path, CacheKind kind)
+    private static void ScanFolder(ScanContext ctx, string path, string rootPath, CacheKind kind)
     {
-        Inspect(result, path, () =>
+        var stack = new Stack<string>();
+        stack.Push(path);
+
+        while (stack.Count > 0)
         {
-            foreach (string file in Directory.EnumerateFiles(path))
-                AddFile(result, file, kind);
-            foreach (string folder in Directory.EnumerateDirectories(path))
-                ScanFolder(result, folder, kind);
-        });
+            ctx.Token.ThrowIfCancellationRequested();
+            string current = stack.Pop();
+            try
+            {
+                foreach (var entry in new DirectoryInfo(current).EnumerateFileSystemInfos())
+                {
+                    ctx.Token.ThrowIfCancellationRequested();
+                    FileAttributes attrs;
+                    try { attrs = entry.Attributes; }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        ctx.Result.Skipped.Add(entry.FullName);
+                        continue;
+                    }
+
+                    if ((attrs & FileAttributes.ReparsePoint) != 0)
+                    {
+                        ctx.Result.Skipped.Add(entry.FullName);
+                        continue;
+                    }
+
+                    if ((attrs & FileAttributes.Directory) != 0)
+                    {
+                        stack.Push(entry.FullName);
+                    }
+                    else if (entry is FileInfo file)
+                    {
+                        try
+                        {
+                            long len = file.Length;
+                            ctx.Result.Files.Add(new CacheFile(kind, file.FullName, rootPath, len, file.CreationTimeUtc, file.LastWriteTimeUtc));
+                            ctx.BytesFound += len;
+                            ctx.Report("Scanning");
+                        }
+                        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            ctx.Result.Skipped.Add(file.FullName);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ctx.Result.Skipped.Add(current);
+            }
+        }
     }
 
-    private static void AddFile(ScanResult result, string path, CacheKind kind) => Inspect(result, path, () =>
+    private static void AddSingleFile(ScanContext ctx, string path, string rootPath, CacheKind kind) => InspectRoot(ctx, path, () =>
     {
         var file = new FileInfo(path);
         if ((file.Attributes & FileAttributes.Directory) == 0)
-            result.Files.Add(new(kind, path, file.Length, file.CreationTimeUtc, file.LastWriteTimeUtc));
+        {
+            long len = file.Length;
+            ctx.Result.Files.Add(new CacheFile(kind, path, rootPath, len, file.CreationTimeUtc, file.LastWriteTimeUtc));
+            ctx.BytesFound += len;
+        }
     });
 
-    private static void Inspect(ScanResult result, string path, Action action)
+    private static void InspectRoot(ScanContext ctx, string path, Action action)
     {
         try
         {
+            if (!Directory.Exists(path) && !File.Exists(path))
+                return;
             EnsurePhysicalPath(path);
             action();
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            result.Skipped.Add(path);
+            ctx.Result.Skipped.Add(path);
         }
     }
 
     internal static void Delete(CacheFile entry)
     {
         EnsurePhysicalPath(entry.Path);
+        DeleteVerifiedFile(entry);
+    }
+
+    private static void DeleteVerifiedFile(CacheFile entry)
+    {
         var file = new FileInfo(entry.Path);
+        if (!file.Exists)
+            throw new FileNotFoundException("The file no longer exists.", entry.Path);
+        if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Linked paths are excluded.");
         if (file.Length != entry.Bytes || file.CreationTimeUtc != entry.Created ||
             file.LastWriteTimeUtc != entry.Modified)
             throw new IOException("The file changed after scanning.");
         file.Delete();
+    }
+
+    internal static CleanupOutcome DeleteBatch(
+        CacheTarget target,
+        IReadOnlyList<CacheFile> files,
+        bool emptyRecycleBin = false,
+        IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (target is CacheTarget.Antigravity or CacheTarget.Codex && IsTargetRunning(target))
+            return new CleanupOutcome(true, false, 0, 0, 0, 0, 0, false);
+
+        int removedFiles = 0;
+        long removedBytes = 0;
+        int skippedFiles = 0;
+        long skippedBytes = 0;
+        int prunedDirs = 0;
+        bool cancelled = false;
+        bool recycleBinEmptied = false;
+        long lastReportMs = Environment.TickCount64;
+
+        var verifiedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var failedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var dirsToPrune = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < files.Count; i++)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                cancelled = true;
+                break;
+            }
+
+            var entry = files[i];
+            if (!verifiedRoots.Contains(entry.RootPath))
+            {
+                if (failedRoots.Contains(entry.RootPath))
+                {
+                    skippedFiles++;
+                    skippedBytes += entry.Bytes;
+                    continue;
+                }
+
+                try
+                {
+                    EnsurePhysicalPath(entry.RootPath);
+                    verifiedRoots.Add(entry.RootPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException or DirectoryNotFoundException)
+                {
+                    failedRoots.Add(entry.RootPath);
+                    skippedFiles++;
+                    skippedBytes += entry.Bytes;
+                    continue;
+                }
+            }
+
+            try
+            {
+                DeleteVerifiedFile(entry);
+                removedFiles++;
+                removedBytes += entry.Bytes;
+                string? parent = Path.GetDirectoryName(entry.Path);
+                if (!string.IsNullOrEmpty(parent))
+                    dirsToPrune.TryAdd(parent, entry.RootPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException or DirectoryNotFoundException)
+            {
+                skippedFiles++;
+                skippedBytes += entry.Bytes;
+            }
+
+            if (progress is not null)
+            {
+                long now = Environment.TickCount64;
+                if (now - lastReportMs >= ProgressThrottleMs)
+                {
+                    lastReportMs = now;
+                    progress.Report(new OperationProgress("Deleting", i + 1, files.Count, removedBytes));
+                }
+            }
+        }
+
+        if (!cancelled && emptyRecycleBin)
+        {
+            progress?.Report(new OperationProgress("Emptying Recycle Bin", files.Count, files.Count, removedBytes));
+            recycleBinEmptied = EmptyRecycleBin(RecycleBinDrives);
+        }
+
+        if (!cancelled && dirsToPrune.Count > 0)
+        {
+            progress?.Report(new OperationProgress("Pruning empty folders", files.Count, files.Count, removedBytes));
+            prunedDirs = PruneEmptyDirectories(dirsToPrune, cancellationToken);
+            if (cancellationToken.IsCancellationRequested)
+                cancelled = true;
+        }
+
+        progress?.Report(new OperationProgress(cancelled ? "Cancelled" : "Cleanup complete", removedFiles + skippedFiles, files.Count, removedBytes));
+        return new CleanupOutcome(false, cancelled, removedFiles, removedBytes, skippedFiles, skippedBytes, prunedDirs, recycleBinEmptied);
+    }
+
+    private static int PruneEmptyDirectories(Dictionary<string, string> seedDirs, CancellationToken cancellationToken)
+    {
+        var allCandidates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (startDir, rootPath) in seedDirs)
+        {
+            string normalizedRoot = Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string? current = Path.GetFullPath(startDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            while (!string.IsNullOrEmpty(current) &&
+                   current.Length > normalizedRoot.Length &&
+                   current.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!allCandidates.TryAdd(current, normalizedRoot))
+                    break;
+                string? parent = Path.GetDirectoryName(current);
+                current = string.IsNullOrEmpty(parent) ? null : parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+        }
+
+        int pruned = 0;
+        foreach (string dir in allCandidates.Keys.OrderByDescending(static d => d.Length))
+        {
+            if (cancellationToken.IsCancellationRequested)
+                break;
+            try
+            {
+                if (!Directory.Exists(dir)) continue;
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+                Directory.Delete(dir, recursive: false);
+                pruned++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException) { }
+        }
+
+        return pruned;
+    }
+
+    internal static RecycleBinStats QueryRecycleBin(params string[] drives)
+    {
+        if (!OperatingSystem.IsWindows())
+            return new RecycleBinStats(0, 0);
+
+        long totalItems = 0;
+        long totalBytes = 0;
+        foreach (string drive in drives)
+        {
+            if (!Directory.Exists(drive))
+                continue;
+            var info = new ShQueryRbInfo { CbSize = Marshal.SizeOf<ShQueryRbInfo>() };
+            int hr = SHQueryRecycleBinW(drive, ref info);
+            if (hr == 0)
+            {
+                totalItems += info.NumItems;
+                totalBytes += info.Size;
+            }
+        }
+        return new RecycleBinStats(totalItems, totalBytes);
+    }
+
+    internal static bool EmptyRecycleBin(params string[] drives)
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
+        bool anyOk = false;
+        uint flags = SherbNoConfirmation | SherbNoProgressUi | SherbNoSound;
+        foreach (string drive in drives)
+        {
+            if (!Directory.Exists(drive))
+                continue;
+            int hr = SHEmptyRecycleBinW(IntPtr.Zero, drive, flags);
+            if (hr == 0 || hr == HResultUnexpected)
+                anyOk = true;
+        }
+        return anyOk;
+    }
+
+    internal static DriveSpaceInfo GetDriveSpace(string driveName = "C")
+    {
+        var drive = new DriveInfo(driveName);
+        long total = drive.TotalSize;
+        long free = drive.AvailableFreeSpace;
+        long used = Math.Max(0, total - free);
+        double percent = total > 0 ? used * 100.0 / total : 0;
+        return new DriveSpaceInfo(drive.Name, total, free, used, percent);
     }
 
     internal static bool IsTargetRunning(CacheTarget target)

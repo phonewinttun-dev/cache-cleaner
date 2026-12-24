@@ -9,7 +9,7 @@
     <Grid x:Name="Root" RowDefinitions="*,Auto" SizeChanged="LayoutChanged">
         <Grid.Resources>
             <Style x:Key="CategoryRowStyle" TargetType="Border">
-                <Setter Property="Padding" Value="14,6" />
+                <Setter Property="Padding" Value="14,8" />
                 <Setter Property="CornerRadius" Value="6" />
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
@@ -22,71 +22,105 @@
                       HorizontalScrollBarVisibility="Disabled"
                       HorizontalScrollMode="Disabled">
             <Grid>
-                <StackPanel MaxWidth="1280" Padding="32,36,32,28" Spacing="24">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
-                    <Image Width="64" Height="64" VerticalAlignment="Center"
-                           Source="ms-appx:///Assets/CacheCare.png" AutomationProperties.Name="CacheCare logo" />
-                    <StackPanel Grid.Column="1" Spacing="6">
-                        <TextBlock x:Name="HeaderTitle" Text="Antigravity Cache Care" Style="{StaticResource TitleLargeTextBlockStyle}"
-                                   TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" />
-                        <TextBlock x:Name="Subtitle" Text="Find rebuildable Antigravity files and choose what to clear."
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                    </StackPanel>
-                    <Button x:Name="ScanButton" Grid.Column="2" Content="Scan cache"
-                            VerticalAlignment="Center" Click="ScanClicked" />
-                </Grid>
+                <StackPanel MaxWidth="1280" Padding="32,36,32,28" Spacing="20">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
+                        <Image Width="64" Height="64" VerticalAlignment="Center"
+                               Source="ms-appx:///Assets/CacheCare.png" AutomationProperties.Name="CacheCare logo" />
+                        <StackPanel Grid.Column="1" Spacing="6">
+                            <TextBlock x:Name="HeaderTitle" Text="Antigravity Cache Care" Style="{StaticResource TitleLargeTextBlockStyle}"
+                                       TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" />
+                            <TextBlock x:Name="Subtitle" Text="Find rebuildable Antigravity files and choose what to clear."
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button x:Name="ScanButton" Grid.Column="2" Content="Scan cache"
+                                VerticalAlignment="Center" Click="ScanClicked" />
+                    </Grid>
 
-                <SelectorBar x:Name="TargetSelector" SelectionChanged="TargetChanged"
-                             AutomationProperties.Name="Target application">
-                    <SelectorBarItem x:Name="AntigravityTab" Text="Antigravity" IsSelected="True" />
-                    <SelectorBarItem x:Name="CodexTab" Text="Codex" />
-                </SelectorBar>
+                    <SelectorBar x:Name="TargetSelector" SelectionChanged="TargetChanged"
+                                 AutomationProperties.Name="Target application">
+                        <SelectorBarItem x:Name="AntigravityTab" Text="Antigravity" IsSelected="True" />
+                        <SelectorBarItem x:Name="CodexTab" Text="Codex" />
+                        <SelectorBarItem x:Name="SystemTab" Text="System &amp; Temp" />
+                        <SelectorBarItem x:Name="DeveloperTab" Text="Dev Caches" />
+                    </SelectorBar>
 
-                <InfoBar x:Name="Status" IsClosable="False" IsOpen="True"
-                         Title="Ready to scan" Message="Scan Antigravity cache to see available files and sizes." />
+                    <InfoBar x:Name="Status" IsClosable="False" IsOpen="True"
+                             Title="Ready to scan" Message="Scan Antigravity cache to see available files and sizes." />
 
-                <Grid x:Name="Dashboard" RowDefinitions="Auto,Auto" RowSpacing="16">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition x:Name="SideColumn" Width="0" />
-                    </Grid.ColumnDefinitions>
-                    <Border Padding="20" CornerRadius="8" BorderThickness="1"
+                    <Border x:Name="ProgressPanel" Visibility="Collapsed" Padding="16,12" CornerRadius="8" BorderThickness="1"
                             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                        <StackPanel Spacing="12">
-                            <TextBlock Text="Cleanup categories" Style="{StaticResource SubtitleTextBlockStyle}"
-                                       AutomationProperties.HeadingLevel="Level2" />
-                            <TextBlock Text="Select the categories you want to include in the cleanup."
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                            <StackPanel x:Name="Categories" Spacing="8" />
-                        </StackPanel>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" RowDefinitions="Auto,Auto" RowSpacing="8">
+                            <TextBlock x:Name="ProgressText" Text="Working..." Style="{StaticResource BodyStrongTextBlockStyle}"
+                                       AutomationProperties.LiveSetting="Polite" />
+                            <Button x:Name="CancelButton" Grid.Column="1" Content="Cancel"
+                                    Click="CancelClicked" VerticalAlignment="Center" />
+                            <ProgressBar x:Name="OperationBar" Grid.Row="1" Grid.ColumnSpan="2"
+                                         IsIndeterminate="True" Minimum="0" Maximum="100" />
+                        </Grid>
                     </Border>
 
-                    <StackPanel x:Name="Overview" Grid.Row="1" Spacing="16">
+                    <Grid x:Name="Dashboard" RowDefinitions="Auto,Auto" RowSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition x:Name="SideColumn" Width="0" />
+                        </Grid.ColumnDefinitions>
                         <Border Padding="20" CornerRadius="8" BorderThickness="1"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                            <StackPanel Spacing="6">
-                                <TextBlock Text="Cache found" Style="{StaticResource BodyStrongTextBlockStyle}"
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="Cleanup categories" Style="{StaticResource SubtitleTextBlockStyle}"
                                            AutomationProperties.HeadingLevel="Level2" />
-                                <TextBlock x:Name="Total" Text="—" Style="{StaticResource TitleLargeTextBlockStyle}" />
-                                <TextBlock x:Name="FileCount" Text="Scan to calculate cache size."
+                                <TextBlock Text="Select the categories to include, or use View files to inspect items before removing."
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <StackPanel x:Name="Categories" Spacing="8" />
                             </StackPanel>
                         </Border>
-                        <Border Padding="20" CornerRadius="8" BorderThickness="1"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                            <StackPanel Spacing="6">
-                                <TextBlock Text="Protected data" Style="{StaticResource BodyStrongTextBlockStyle}"
-                                           AutomationProperties.HeadingLevel="Level2" />
-                                <TextBlock x:Name="ProtectedData" Text="Conversations, brain artifacts, knowledge, settings, browser storage and MCP configuration are outside the cleanup scope."
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-                </Grid>
-            </StackPanel>
+
+                        <StackPanel x:Name="Overview" Grid.Row="1" Spacing="16">
+                            <Border Padding="20" CornerRadius="8" BorderThickness="1"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="C: Drive space" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                               AutomationProperties.HeadingLevel="Level2" />
+                                    <TextBlock x:Name="DriveFreeText" Text="—" Style="{StaticResource TitleLargeTextBlockStyle}" />
+                                    <ProgressBar x:Name="DriveSpaceBar" Minimum="0" Maximum="100" Value="0"
+                                                 AutomationProperties.Name="C: drive used percentage" />
+                                    <TextBlock x:Name="DriveSpaceSummary" Text="Calculating drive space..."
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="DriveSpaceFreed" Visibility="Collapsed"
+                                               Style="{StaticResource BodyStrongTextBlockStyle}"
+                                               Foreground="{ThemeResource SystemFillColorSuccessBrush}" TextWrapping="Wrap"
+                                               AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Padding="20" CornerRadius="8" BorderThickness="1"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Cache found" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                               AutomationProperties.HeadingLevel="Level2" />
+                                    <TextBlock x:Name="Total" Text="—" Style="{StaticResource TitleLargeTextBlockStyle}" />
+                                    <TextBlock x:Name="FileCount" Text="Scan to calculate cache size."
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Padding="20" CornerRadius="8" BorderThickness="1"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Protected data" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                               AutomationProperties.HeadingLevel="Level2" />
+                                    <TextBlock x:Name="ProtectedData" Text="Conversations, brain artifacts, knowledge, plugins, settings, browser storage and MCP configuration are outside the cleanup scope."
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
             </Grid>
         </ScrollViewer>
 
