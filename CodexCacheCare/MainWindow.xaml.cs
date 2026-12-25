@@ -107,6 +107,9 @@ public sealed partial class MainWindow : Window
     private ScanResult scan = new([], []);
     private bool hasScan;
     private bool isBusy;
+    private bool isUpdating;
+    private bool updateCheckStarted;
+    private ReleaseInfo? availableUpdate;
     private CancellationTokenSource? activeCts;
 
     public MainWindow()
@@ -117,6 +120,92 @@ public sealed partial class MainWindow : Window
         RefreshDriveSpace();
         ApplyTargetCopy();
         RenderScan();
+        Root.Loaded += (_, _) =>
+        {
+            if (updateCheckStarted) return;
+            updateCheckStarted = true;
+            _ = CheckForUpdatesOnStartupAsync();
+        };
+    }
+
+    private async Task CheckForUpdatesOnStartupAsync()
+    {
+        var result = await UpdateChecker.CheckForUpdateAsync();
+        if (!result.IsUpdateAvailable || result.LatestRelease is null)
+            return;
+
+        availableUpdate = result.LatestRelease;
+        UpdateBanner.Severity = InfoBarSeverity.Informational;
+        UpdateBanner.Title = $"CacheCare {result.LatestRelease.TagName} is available";
+        UpdateBanner.Message = $"You are running v{result.CurrentVersion.ToString(3)}. Update to get the latest fixes and features.";
+        if (Uri.TryCreate(result.LatestRelease.ReleaseNotesUrl, UriKind.Absolute, out var notesUri))
+            ReleaseNotesLink.NavigateUri = notesUri;
+        UpdateProgressBar.Visibility = Visibility.Collapsed;
+        UpdateNowButton.IsEnabled = !isBusy && !isUpdating;
+        UpdateBanner.IsOpen = true;
+    }
+
+    private async void UpdateNowClicked(object sender, RoutedEventArgs e)
+    {
+        if (availableUpdate is null || isBusy || isUpdating)
+            return;
+
+        isUpdating = true;
+        UpdateNowButton.IsEnabled = false;
+        UpdateBanner.IsClosable = false;
+        UpdateBanner.Severity = InfoBarSeverity.Informational;
+        UpdateBanner.Title = $"Downloading {availableUpdate.TagName}...";
+        UpdateBanner.Message = "Verifying release checksum and downloading installer.";
+        UpdateProgressBar.Visibility = Visibility.Visible;
+        UpdateProgressBar.IsIndeterminate = true;
+
+        var progress = new Progress<DownloadProgress>(p =>
+        {
+            if (p.Percent.HasValue)
+            {
+                UpdateProgressBar.IsIndeterminate = false;
+                UpdateProgressBar.Value = p.Percent.Value;
+                UpdateBanner.Message = $"Downloaded {FormatSize(p.BytesDownloaded)} of {FormatSize(p.TotalBytes ?? 0)} ({p.Percent.Value:0}%)";
+            }
+            else
+            {
+                UpdateProgressBar.IsIndeterminate = true;
+                UpdateBanner.Message = $"Downloaded {FormatSize(p.BytesDownloaded)}...";
+            }
+        });
+
+        try
+        {
+            var download = await UpdateChecker.DownloadAndVerifyInstallerAsync(availableUpdate, progress);
+            if (!download.Success || string.IsNullOrEmpty(download.InstallerPath))
+            {
+                UpdateProgressBar.Visibility = Visibility.Collapsed;
+                UpdateBanner.Severity = InfoBarSeverity.Error;
+                UpdateBanner.Title = "Update failed";
+                UpdateBanner.Message = download.ErrorMessage ?? "Could not verify the update. Please download manually from GitHub Releases.";
+                UpdateBanner.IsClosable = true;
+                isUpdating = false;
+                UpdateNowButton.IsEnabled = !isBusy;
+                return;
+            }
+
+            UpdateProgressBar.IsIndeterminate = false;
+            UpdateProgressBar.Value = 100;
+            UpdateBanner.Title = "Launching installer...";
+            UpdateBanner.Message = "Checksum verified. CacheCare will close to finish upgrading.";
+            UpdateChecker.LaunchInstaller(download.InstallerPath);
+            Application.Current.Exit();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        {
+            UpdateProgressBar.Visibility = Visibility.Collapsed;
+            UpdateBanner.Severity = InfoBarSeverity.Error;
+            UpdateBanner.Title = "Could not launch installer";
+            UpdateBanner.Message = $"{ex.Message} Please download manually from GitHub Releases.";
+            UpdateBanner.IsClosable = true;
+            isUpdating = false;
+            UpdateNowButton.IsEnabled = !isBusy;
+        }
     }
 
     private void RefreshDriveSpace(long? freedBytesDelta = null)
@@ -740,6 +829,7 @@ public sealed partial class MainWindow : Window
         ScanButton.IsEnabled = !busy;
         TargetSelector.IsEnabled = !busy;
         Categories.IsHitTestVisible = !busy;
+        UpdateNowButton.IsEnabled = !busy && !isUpdating && availableUpdate is not null;
         if (busy && progressLabel is not null)
         {
             ProgressPanel.Visibility = Visibility.Visible;

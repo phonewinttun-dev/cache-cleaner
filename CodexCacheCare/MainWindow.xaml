@@ -44,6 +44,21 @@
                         <SelectorBarItem x:Name="DeveloperTab" Text="Dev Caches" />
                     </SelectorBar>
 
+                    <InfoBar x:Name="UpdateBanner" IsOpen="False" IsClosable="True" Severity="Informational"
+                             Title="Update available">
+                        <InfoBar.Content>
+                            <StackPanel Spacing="8" Padding="0,0,0,12">
+                                <ProgressBar x:Name="UpdateProgressBar" Visibility="Collapsed"
+                                             Minimum="0" Maximum="100" Value="0" IsIndeterminate="True" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="UpdateNowButton" Content="Update now"
+                                            Style="{StaticResource AccentButtonStyle}" Click="UpdateNowClicked" />
+                                    <HyperlinkButton x:Name="ReleaseNotesLink" Content="View release notes" />
+                                </StackPanel>
+                            </StackPanel>
+                        </InfoBar.Content>
+                    </InfoBar>
+
                     <InfoBar x:Name="Status" IsClosable="False" IsOpen="True"
                              Title="Ready to scan" Message="Scan Antigravity cache to see available files and sizes." />
 
