@@ -44,6 +44,20 @@ jobs:
           $items = Get-ChildItem -Path portable -Exclude "CacheCare-Setup-x64.exe"
           Compress-Archive -Path $items.FullName -DestinationPath CacheCare-portable-x64.zip -Force
 
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $files = @(
+            "portable/CacheCare-Setup-x64.exe",
+            "CacheCare-portable-x64.zip"
+          )
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Path $file -Leaf
+            "$hash  $name"
+          }
+          Set-Content -Path "SHA256SUMS.txt" -Value $lines -Encoding ascii
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -51,3 +65,4 @@ jobs:
           files: |
             portable/CacheCare-Setup-x64.exe
             CacheCare-portable-x64.zip
+            SHA256SUMS.txt

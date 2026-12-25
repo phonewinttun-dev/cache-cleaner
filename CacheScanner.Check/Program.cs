@@ -176,7 +176,60 @@ try
     Assert(cDrive.TotalBytes > 0 && cDrive.FreeBytes >= 0 && cDrive.UsedBytes >= 0 && cDrive.UsedPercent >= 0 && cDrive.UsedPercent <= 100,
         "GetDriveSpace(\"C\") returns valid storage metrics.");
 
-    Console.WriteLine($"Cache scanner checks passed. (junctionTest={junctionCreated}, C: {cDrive.FreeBytes / (1024.0 * 1024 * 1024):N1} GB free)");
+    // 6. UpdateChecker offline checks (003-auto-update-checker T005 & T008)
+    Assert(UpdateChecker.TryParseVersion("v1.1.1", out var v111) && v111 == new Version(1, 1, 1, 0), "Parses v1.1.1 tag.");
+    Assert(UpdateChecker.TryParseVersion("1.2.0", out var v120) && v120 > v111, "Compares 1.2.0 > v1.1.1.");
+    Assert(UpdateChecker.TryParseVersion("1.1.1.0", out var v1110) && v1110 == v111, "Normalizes 3-part and 4-part versions.");
+    Assert(UpdateChecker.TryParseVersion("v2.0.0-beta.1", out var v200) && v200 == new Version(2, 0, 0, 0), "Strips prerelease suffix.");
+    Assert(!UpdateChecker.TryParseVersion("not-a-version", out _), "Rejects invalid version strings.");
+
+    Assert(UpdateChecker.IsTrustedReleaseUrl("https://github.com/phonewinttun-dev/cache-cleaner/releases/download/v1.2.0/CacheCare-Setup-x64.exe"), "Allows github.com HTTPS.");
+    Assert(UpdateChecker.IsTrustedReleaseUrl("https://objects.githubusercontent.com/some-asset"), "Allows objects.githubusercontent.com HTTPS.");
+    Assert(UpdateChecker.IsTrustedReleaseUrl("https://release-assets.githubusercontent.com/some-asset"), "Allows release-assets.githubusercontent.com HTTPS.");
+    Assert(!UpdateChecker.IsTrustedReleaseUrl("http://github.com/phonewinttun-dev/cache-cleaner/releases/latest"), "Rejects non-HTTPS URL.");
+    Assert(!UpdateChecker.IsTrustedReleaseUrl("https://evil.example.com/CacheCare-Setup-x64.exe"), "Rejects untrusted host.");
+
+    string validReleaseJson = """
+        {
+          "tag_name": "v1.2.0",
+          "draft": false,
+          "prerelease": false,
+          "html_url": "https://github.com/phonewinttun-dev/cache-cleaner/releases/tag/v1.2.0",
+          "assets": [
+            {
+              "name": "CacheCare-Setup-x64.exe",
+              "browser_download_url": "https://github.com/phonewinttun-dev/cache-cleaner/releases/download/v1.2.0/CacheCare-Setup-x64.exe"
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "browser_download_url": "https://github.com/phonewinttun-dev/cache-cleaner/releases/download/v1.2.0/SHA256SUMS.txt"
+            }
+          ]
+        }
+        """;
+    var parsedRelease = UpdateChecker.ParseLatestReleaseJson(validReleaseJson);
+    Assert(parsedRelease is not null && parsedRelease.Version == new Version(1, 2, 0, 0) && parsedRelease.ChecksumUrl is not null, "Parses valid release JSON.");
+
+    string draftJson = validReleaseJson.Replace("\"draft\": false", "\"draft\": true");
+    Assert(UpdateChecker.ParseLatestReleaseJson(draftJson) is null, "Rejects draft release.");
+
+    string preJson = validReleaseJson.Replace("\"prerelease\": false", "\"prerelease\": true");
+    Assert(UpdateChecker.ParseLatestReleaseJson(preJson) is null, "Rejects prerelease.");
+
+    string untrustedAssetJson = validReleaseJson.Replace("https://github.com/phonewinttun-dev/cache-cleaner/releases/download/v1.2.0/CacheCare-Setup-x64.exe", "https://evil.example.com/CacheCare-Setup-x64.exe");
+    Assert(UpdateChecker.ParseLatestReleaseJson(untrustedAssetJson) is null, "Rejects release with untrusted installer URL.");
+
+    string sampleInstaller = Put("update/CacheCare-Setup-x64.exe");
+    string realHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(sampleInstaller))).ToLowerInvariant();
+    string goodManifest = $"# comment\n{realHash}  CacheCare-Setup-x64.exe\n{new string('0', 64)}  CacheCare-portable-x64.zip\n";
+    Assert(UpdateChecker.VerifyFileSha256(sampleInstaller, goodManifest).IsValid, "Accepts matching SHA-256 checksum.");
+
+    File.AppendAllText(sampleInstaller, "tampered");
+    Assert(!UpdateChecker.VerifyFileSha256(sampleInstaller, goodManifest).IsValid, "Rejects tampered file checksum mismatch.");
+    Assert(!UpdateChecker.VerifyFileSha256(sampleInstaller, $"{new string('0', 64)}  Other.exe").IsValid, "Rejects missing checksum entry.");
+    Assert(!UpdateChecker.VerifyFileSha256(sampleInstaller, "not a valid manifest").IsValid, "Rejects malformed manifest.");
+
+    Console.WriteLine($"Cache scanner & update checker checks passed. (junctionTest={junctionCreated}, C: {cDrive.FreeBytes / (1024.0 * 1024 * 1024):N1} GB free)");
 }
 finally
 {

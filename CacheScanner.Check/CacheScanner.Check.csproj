@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\CodexCacheCare\CacheScanner.cs" Link="CacheScanner.cs" />
+    <Compile Include="..\CodexCacheCare\UpdateChecker.cs" Link="UpdateChecker.cs" />
   </ItemGroup>
 </Project>
