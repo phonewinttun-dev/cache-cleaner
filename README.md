@@ -57,6 +57,7 @@ Cleared developer packages will be re-downloaded by their toolchains on the next
 - Verifies file size and UTC creation/modified timestamps match the scan snapshot before deleting each file (TOCTOU protection).
 - Prunes empty subdirectories bottom-up without deleting the scan root or folders holding skipped files.
 - Supports live progress reporting and cancellation for large scans/cleanups.
+- Checks GitHub Releases once per launch in the background and requires SHA-256 checksum verification (`SHA256SUMS.txt`) on trusted HTTPS GitHub hosts before launching an update installer.
 
 ## Build from source
 
