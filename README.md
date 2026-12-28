@@ -1,13 +1,13 @@
 # CacheCare
 
-A WinUI 3 utility focused on inspecting and clearing selected rebuildable Antigravity, Codex, Windows System & Temp, and Developer package caches on Windows. This is an alternative fork of **Ko Sann Lynn Htun**'s [codex-cache-cleaner](https://github.com/sannlynnhtun-coding/codex-cache-cleaner).
+A lightweight native Windows x64 desktop utility written in Rust (zero `.NET` or Windows App SDK runtimes, `<10 MB` self-contained installer) focused on inspecting and clearing selected rebuildable Windows System & Temp, Antigravity, Codex, and Developer package caches. This is an alternative fork of **Ko Sann Lynn Htun**'s [codex-cache-cleaner](https://github.com/sannlynnhtun-coding/codex-cache-cleaner).
 
 ## Run
 
-Download **CacheCare-Setup-x64.exe** from the [latest release](https://github.com/phonewinttun-dev/cache-cleaner/releases/latest). The installer is for Windows 10 22H2 or later on x64 and installs for the current user. It includes the .NET and Windows App SDK runtimes and adds a Start menu shortcut (with an optional Desktop shortcut). On launch, CacheCare automatically detects your Windows OS drive, system folders, and ready local fixed drives, opens maximized on **System & Temp** by default, and displays a live **System drive space** overview card.
+Download **CacheCare-Setup-x64.exe** from the [latest release](https://github.com/phonewinttun-dev/cache-cleaner/releases/latest). The self-contained installer targets Windows 10 22H2 (build 19045) or later on x64, requires no external runtimes or hardware GPU acceleration (works reliably on desktop PCs, basic VMs, and Remote Desktop), and installs for the current user with a Start menu shortcut (and optional Desktop shortcut). Upgrading over v1.3.0 automatically removes obsolete legacy runtime files. On launch, CacheCare automatically detects your Windows OS drive, system folders, and ready local fixed drives, opens maximized on **System & Temp** by default, and displays a live **System drive space** overview card.
 
 1. Choose **System & Temp** (default), **Antigravity**, **Codex**, or **Dev Caches**, then select **Scan cache** to see item count and size by category.
-2. Use **View files** on any non-empty category to open a read-only inspection list (sorted largest-first with path search/filter) before deciding what to clear.
+2. Use **View files** on any non-empty category to open a responsive, virtualized read-only inspection list (sorted largest-first with instant path search/filter) before deciding what to clear.
 3. Select the categories to clear and choose **Review cleanup** to read category-specific safety warnings.
 4. For **Antigravity** and **Codex**, exit the target application before confirming deletion. For **System & Temp** and **Dev Caches**, locked or administrator-protected files are skipped safely and reported without requiring elevation. Cleanup permanently deletes selected items, prunes empty subdirectories, and refreshes the system drive space card.
 
@@ -54,25 +54,27 @@ Standard environment-variable overrides are normalized, deduplicated against def
 ## Safety guarantees
 
 - Skips symbolic links, junctions, and reparse points during scanning, verifies the full path ancestry (every ancestor and intermediate directory down to each file) immediately before deletion, and re-verifies every directory before pruning (TOCTOU symlink/junction protection).
-- Verifies file size and UTC creation/modified timestamps match the scan snapshot before clearing `ReadOnly` attributes or deleting verified physical files.
-- Supports deeply nested (>260-character) paths and non-elevated best-effort cleanup consistently across Windows devices.
+- Verifies file size and exact Windows UTC creation/modified `FILETIME` timestamps match the scan snapshot before clearing `ReadOnly` attributes or deleting verified physical files.
+- Supports deeply nested (>260-character) paths via extended-length Win32 paths and non-elevated best-effort cleanup consistently across Windows devices.
 - Prunes empty subdirectories bottom-up without deleting the scan root or folders holding skipped files.
-- Supports live progress reporting and cancellation for large scans/cleanups.
+- Supports live progress reporting and cooperative cancellation for large scans/cleanups.
 - Checks GitHub Releases once per launch in the background and requires SHA-256 checksum verification (`SHA256SUMS.txt`) on trusted HTTPS GitHub hosts before launching an update installer.
 
 ## Build from source
 
-From the repository root, use the .NET 10 SDK on Windows.
+From the repository root, use the Rust `x86_64-pc-windows-msvc` toolchain on Windows.
 
 ```powershell
-dotnet run --project CacheScanner.Check
-dotnet restore CodexCacheCare\CodexCacheCare.csproj
-dotnet publish CodexCacheCare -c Release -o portable
+cargo test --workspace
+cargo run -p cache_scanner_check
+cargo build --release -p codex_cache_care
 ```
 
-To build the installer, run the Inno Setup 6 compiler (6.3 or later) after publishing.
+To build the self-contained installer, copy `target\release\CacheCare.exe` into `portable\` and run Inno Setup 6 (6.3 or later):
 
 ```powershell
+New-Item -ItemType Directory -Force -Path portable | Out-Null
+Copy-Item target\release\CacheCare.exe portable\CacheCare.exe -Force
 ISCC.exe scripts\installer.iss
 ```
 
