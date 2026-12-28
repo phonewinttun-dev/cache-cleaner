@@ -20,90 +20,10 @@ public sealed partial class MainWindow : Window
 
     public sealed record ReviewRow(string DisplayPath, string SizeText, string ModifiedText, long Bytes);
 
-    private readonly CategoryDescriptor[] groups =
-    [
-        new(CacheTarget.Antigravity, CacheKind.AntigravityDesktop,
-            "Desktop & webview cache",
-            "Cached web content, GPU/shader caches, timestamped backups, and embedded webview partition caches.",
-            "Desktop and webview caches will be rebuilt on next launch."),
-        new(CacheTarget.Antigravity, CacheKind.AntigravityApp,
-            "App, extension & crash cache",
-            "Cached V8 code data, extension packages, application logs, and Crashpad dumps.",
-            "Crash dumps and extension caches will be removed permanently."),
-        new(CacheTarget.Antigravity, CacheKind.AntigravityAgent,
-            "Agent runtime cache",
-            "Rebuildable Antigravity runtime cache, crashes, browser recordings, and agent logs.",
-            "Runtime cache, recordings, and agent logs will be removed permanently."),
-        new(CacheTarget.Antigravity, CacheKind.AntigravityWorktrees,
-            "Agent worktrees",
-            "Git worktrees created by agent tasks under .gemini\\antigravity\\worktrees.",
-            "CAUTION: Deletes ALL folders inside worktrees. Any uncommitted or unmerged code changes inside those worktrees will be permanently lost.",
-            IsCaution: true),
-        new(CacheTarget.Antigravity, CacheKind.AntigravityIndexedDb,
-            "Webview IndexedDB",
-            "IndexedDB databases inside embedded webview Partitions folders.",
-            "CAUTION: Clears local app state, cached drafts, and possibly sign-in state inside Antigravity embedded webviews.",
-            IsCaution: true),
-
-        new(CacheTarget.Codex, CacheKind.Desktop,
-            "Desktop cache",
-            "Cached web content, scripts, and graphics.",
-            "Desktop caches will be rebuilt on next launch."),
-        new(CacheTarget.Codex, CacheKind.Backups,
-            "Previous cache copies",
-            "Timestamped backups of desktop cache folders.",
-            "Old cache backup folders will be removed permanently."),
-        new(CacheTarget.Codex, CacheKind.Models,
-            "Model catalog",
-            "Cached model metadata from Codex home.",
-            "Model catalog metadata will be re-fetched on next launch."),
-
-        new(CacheTarget.System, CacheKind.SystemUserTemp,
-            "User temp files",
-            "Temporary files under %TEMP%.",
-            "Files currently locked by running apps will be skipped automatically."),
-        new(CacheTarget.System, CacheKind.SystemWindowsTemp,
-            "Windows temp files",
-            "System temporary files under C:\\Windows\\Temp (best-effort without admin).",
-            "Locked or administrator-protected files will be skipped automatically."),
-        new(CacheTarget.System, CacheKind.SystemWindowsUpdate,
-            "Windows Update download cache",
-            "Downloaded update files under SoftwareDistribution\\Download (best-effort).",
-            "Active or administrator-protected update files will be skipped automatically."),
-        new(CacheTarget.System, CacheKind.SystemCrashAndWer,
-            "Crash dumps & error reports",
-            "Local CrashDumps, Windows Minidump, and Windows Error Reporting files.",
-            "Saved crash dumps and error reports will be deleted permanently."),
-        new(CacheTarget.System, CacheKind.SystemRecycleBin,
-            "Recycle Bin (C: & D:)",
-            "Items currently in the Windows Recycle Bin on C: and D: drives.",
-            "CAUTION: Permanently empties the Recycle Bin on both C: and D: drives (when present). Deleted items cannot be restored.",
-            IsCaution: true),
-
-        new(CacheTarget.Developer, CacheKind.DevNuGet,
-            "NuGet package caches",
-            "Global packages, HTTP v3-cache, and NuGetScratch temp folders.",
-            "Future .NET builds and restores will re-download NuGet packages from the internet."),
-        new(CacheTarget.Developer, CacheKind.DevNpm,
-            "npm cache",
-            "Local and roaming npm download caches.",
-            "Future npm installs will re-download packages from the internet."),
-        new(CacheTarget.Developer, CacheKind.DevGradle,
-            "Gradle caches",
-            "Downloaded dependencies and build caches under .gradle\\caches.",
-            "Future Gradle/Android builds will re-download dependencies from the internet."),
-        new(CacheTarget.Developer, CacheKind.DevMaven,
-            "Maven repository",
-            "Cached Maven artifacts under .m2\\repository.",
-            "Future Maven builds will re-download dependencies from the internet."),
-        new(CacheTarget.Developer, CacheKind.DevPip,
-            "pip cache",
-            "Python wheel and HTTP download cache under AppData\\Local\\pip\\Cache.",
-            "Future pip installs will re-download packages from the internet.")
-    ];
-
+    private readonly DeviceEnvironment device;
+    private readonly CategoryDescriptor[] groups;
     private readonly Dictionary<CacheKind, CheckBox> choices = [];
-    private CacheTarget activeTarget = CacheTarget.Antigravity;
+    private CacheTarget activeTarget = CacheTarget.System;
     private ScanResult scan = new([], []);
     private bool hasScan;
     private bool isBusy;
@@ -114,7 +34,11 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        device = CacheEnvironment.Discover();
+        groups = BuildCategoryDescriptors(device);
         InitializeComponent();
+        DriveSpaceTitle.Text = $"{device.SystemDriveLabel} Drive space";
+        AutomationProperties.SetName(DriveSpaceBar, $"{device.SystemDriveLabel} drive used percentage");
         if (AppWindow.Presenter is OverlappedPresenter presenter)
             presenter.Maximize();
         RefreshDriveSpace();
@@ -126,6 +50,94 @@ public sealed partial class MainWindow : Window
             updateCheckStarted = true;
             _ = CheckForUpdatesOnStartupAsync();
         };
+    }
+
+    private static CategoryDescriptor[] BuildCategoryDescriptors(DeviceEnvironment env)
+    {
+        string recycleDrivesLabel = CacheEnvironment.FormatDriveList(env.RecycleBinDrives);
+        string windowsTempPath = Path.Combine(env.WindowsDir, "Temp");
+
+        return
+        [
+            new(CacheTarget.System, CacheKind.SystemUserTemp,
+                "User temp files",
+                "Temporary files under your active %TEMP% and user Temp directories.",
+                "Files currently locked by running apps will be skipped automatically."),
+            new(CacheTarget.System, CacheKind.SystemWindowsTemp,
+                "Windows temp files",
+                $"System temporary files under {windowsTempPath} (best-effort without admin).",
+                "Locked or administrator-protected files will be skipped automatically."),
+            new(CacheTarget.System, CacheKind.SystemWindowsUpdate,
+                "Windows Update download cache",
+                "Downloaded update files under SoftwareDistribution\\Download (best-effort).",
+                "Active or administrator-protected update files will be skipped automatically."),
+            new(CacheTarget.System, CacheKind.SystemCrashAndWer,
+                "Crash dumps & error reports",
+                "Local CrashDumps, Windows Minidump, and Windows Error Reporting files.",
+                "Saved crash dumps and error reports will be deleted permanently."),
+            new(CacheTarget.System, CacheKind.SystemRecycleBin,
+                $"Recycle Bin ({recycleDrivesLabel})",
+                $"Items currently in the Windows Recycle Bin on detected local fixed drives ({recycleDrivesLabel}).",
+                $"CAUTION: Permanently empties the Recycle Bin on detected local fixed drives ({recycleDrivesLabel}). Deleted items cannot be restored.",
+                IsCaution: true),
+
+            new(CacheTarget.Antigravity, CacheKind.AntigravityDesktop,
+                "Desktop & webview cache",
+                "Cached web content, GPU/shader caches, timestamped backups, and embedded webview partition caches.",
+                "Desktop and webview caches will be rebuilt on next launch."),
+            new(CacheTarget.Antigravity, CacheKind.AntigravityApp,
+                "App, extension & crash cache",
+                "Cached V8 code data, extension packages, application logs, and Crashpad dumps.",
+                "Crash dumps and extension caches will be removed permanently."),
+            new(CacheTarget.Antigravity, CacheKind.AntigravityAgent,
+                "Agent runtime cache",
+                "Rebuildable Antigravity runtime cache, crashes, browser recordings, and agent logs.",
+                "Runtime cache, recordings, and agent logs will be removed permanently."),
+            new(CacheTarget.Antigravity, CacheKind.AntigravityWorktrees,
+                "Agent worktrees",
+                "Git worktrees created by agent tasks under .gemini\\antigravity\\worktrees.",
+                "CAUTION: Deletes ALL folders inside worktrees. Any uncommitted or unmerged code changes inside those worktrees will be permanently lost.",
+                IsCaution: true),
+            new(CacheTarget.Antigravity, CacheKind.AntigravityIndexedDb,
+                "Webview IndexedDB",
+                "IndexedDB databases inside embedded webview Partitions folders.",
+                "CAUTION: Clears local app state, cached drafts, and possibly sign-in state inside Antigravity embedded webviews.",
+                IsCaution: true),
+
+            new(CacheTarget.Codex, CacheKind.Desktop,
+                "Desktop cache",
+                "Cached web content, scripts, and graphics.",
+                "Desktop caches will be rebuilt on next launch."),
+            new(CacheTarget.Codex, CacheKind.Backups,
+                "Previous cache copies",
+                "Timestamped backups of desktop cache folders.",
+                "Old cache backup folders will be removed permanently."),
+            new(CacheTarget.Codex, CacheKind.Models,
+                "Model catalog",
+                "Cached model metadata from Codex home.",
+                "Model catalog metadata will be re-fetched on next launch."),
+
+            new(CacheTarget.Developer, CacheKind.DevNuGet,
+                "NuGet package caches",
+                "Global packages, HTTP v3-cache, and NuGetScratch temp folders.",
+                "Future .NET builds and restores will re-download NuGet packages from the internet."),
+            new(CacheTarget.Developer, CacheKind.DevNpm,
+                "npm cache",
+                "Local and roaming npm download caches.",
+                "Future npm installs will re-download packages from the internet."),
+            new(CacheTarget.Developer, CacheKind.DevGradle,
+                "Gradle caches",
+                "Downloaded dependencies and build caches under .gradle\\caches.",
+                "Future Gradle/Android builds will re-download dependencies from the internet."),
+            new(CacheTarget.Developer, CacheKind.DevMaven,
+                "Maven repository",
+                "Cached Maven artifacts under .m2\\repository.",
+                "Future Maven builds will re-download dependencies from the internet."),
+            new(CacheTarget.Developer, CacheKind.DevPip,
+                "pip cache",
+                "Python wheel and HTTP download cache under AppData\\Local\\pip\\Cache.",
+                "Future pip installs will re-download packages from the internet.")
+        ];
     }
 
     private async Task CheckForUpdatesOnStartupAsync()
@@ -212,7 +224,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var info = CacheScanner.GetDriveSpace("C");
+            var info = CacheScanner.GetDriveSpace(device.SystemDriveRoot);
             DriveFreeText.Text = $"{FormatSize(info.FreeBytes)} free";
             DriveSpaceBar.Value = info.UsedPercent;
             DriveSpaceSummary.Text = $"{FormatSize(info.UsedBytes)} used of {FormatSize(info.TotalBytes)} ({info.UsedPercent:0.#}%)";
@@ -228,7 +240,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             DriveFreeText.Text = "—";
-            DriveSpaceSummary.Text = "Unable to read C: drive space.";
+            DriveSpaceSummary.Text = $"Unable to read {device.SystemDriveLabel} drive space.";
         }
     }
 
@@ -237,10 +249,10 @@ public sealed partial class MainWindow : Window
         if (sender.SelectedItem is null)
             return;
 
-        CacheTarget nextTarget = sender.SelectedItem == CodexTab ? CacheTarget.Codex
-            : sender.SelectedItem == SystemTab ? CacheTarget.System
-            : sender.SelectedItem == DeveloperTab ? CacheTarget.Developer
-            : CacheTarget.Antigravity;
+        CacheTarget nextTarget = sender.SelectedItem == SystemTab ? CacheTarget.System
+            : sender.SelectedItem == AntigravityTab ? CacheTarget.Antigravity
+            : sender.SelectedItem == CodexTab ? CacheTarget.Codex
+            : CacheTarget.Developer;
 
         if (nextTarget == activeTarget)
             return;
@@ -277,7 +289,7 @@ public sealed partial class MainWindow : Window
                 break;
             case CacheTarget.System:
                 HeaderTitle.Text = "System & Temp Care";
-                Subtitle.Text = "Clean Windows temporary files, crash dumps, error reports, and C:/D: Recycle Bin.";
+                Subtitle.Text = $"Clean Windows temporary files, crash dumps, error reports, and Recycle Bin ({CacheEnvironment.FormatDriveList(device.RecycleBinDrives)}).";
                 ProtectedData.Text = "Docker / WSL images, Downloads, personal folders, and locked in-use system files are never deleted. System locations requiring admin run on a best-effort basis.";
                 break;
             case CacheTarget.Developer:
@@ -308,61 +320,34 @@ public sealed partial class MainWindow : Window
     }
 
     private static ScanResult ScanCache(
+        DeviceEnvironment env,
         CacheTarget target,
         IProgress<OperationProgress> progress,
         CancellationToken cancellationToken)
     {
-        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string temp = Path.GetTempPath();
-
         switch (target)
         {
-            case CacheTarget.Antigravity:
-                return CacheScanner.ScanAntigravity(
-                    Path.Combine(roaming, "Antigravity"),
-                    Path.Combine(userProfile, ".gemini", "antigravity"),
-                    progress, cancellationToken);
-
-            case CacheTarget.Codex:
-                string? configuredHome = Environment.GetEnvironmentVariable("CODEX_HOME");
-                string home = string.IsNullOrWhiteSpace(configuredHome)
-                    ? Path.Combine(userProfile, ".codex")
-                    : Path.GetFullPath(configuredHome);
-                return CacheScanner.ScanCodex(home,
-                    [
-                        Path.Combine(roaming, "Codex"),
-                        Path.Combine(local, "Packages", "OpenAI.Codex_2p2nqsd0c76g0",
-                            "LocalCache", "Roaming", "Codex")
-                    ],
-                    progress, cancellationToken);
-
             case CacheTarget.System:
                 return CacheScanner.ScanSystem(
-                    [
-                        (CacheKind.SystemUserTemp, temp),
-                        (CacheKind.SystemWindowsTemp, @"C:\Windows\Temp"),
-                        (CacheKind.SystemWindowsUpdate, @"C:\Windows\SoftwareDistribution\Download"),
-                        (CacheKind.SystemCrashAndWer, Path.Combine(local, "CrashDumps")),
-                        (CacheKind.SystemCrashAndWer, @"C:\Windows\Minidump"),
-                        (CacheKind.SystemCrashAndWer, @"C:\ProgramData\Microsoft\Windows\WER")
-                    ],
-                    includeRecycleBin: true, progress, cancellationToken);
+                    CacheEnvironment.ResolveSystemRoots(env),
+                    includeRecycleBin: true,
+                    progress,
+                    cancellationToken,
+                    env.RecycleBinDrives);
+
+            case CacheTarget.Antigravity:
+                var (agyProfile, geminiAgyHome) = CacheEnvironment.ResolveAntigravityPaths(env);
+                return CacheScanner.ScanAntigravity(agyProfile, geminiAgyHome, progress, cancellationToken);
+
+            case CacheTarget.Codex:
+                var codex = CacheEnvironment.ResolveCodexPaths(env);
+                return CacheScanner.ScanCodex(codex.Homes, codex.Profiles.ToArray(), progress, cancellationToken);
 
             case CacheTarget.Developer:
                 return CacheScanner.ScanDeveloper(
-                    [
-                        (CacheKind.DevNuGet, Path.Combine(userProfile, ".nuget", "packages")),
-                        (CacheKind.DevNuGet, Path.Combine(local, "NuGet", "v3-cache")),
-                        (CacheKind.DevNuGet, Path.Combine(temp, "NuGetScratch")),
-                        (CacheKind.DevNpm, Path.Combine(local, "npm-cache")),
-                        (CacheKind.DevNpm, Path.Combine(roaming, "npm-cache")),
-                        (CacheKind.DevGradle, Path.Combine(userProfile, ".gradle", "caches")),
-                        (CacheKind.DevMaven, Path.Combine(userProfile, ".m2", "repository")),
-                        (CacheKind.DevPip, Path.Combine(local, "pip", "Cache"))
-                    ],
-                    progress, cancellationToken);
+                    CacheEnvironment.ResolveDeveloperRoots(env),
+                    progress,
+                    cancellationToken);
 
             default:
                 return new ScanResult([], []);
@@ -396,7 +381,7 @@ public sealed partial class MainWindow : Window
         ShowStatus("Scanning cache", $"Reading file metadata in known {TargetName(target)} locations.");
         try
         {
-            scan = await Task.Run(() => ScanCache(target, progress, cts.Token), cts.Token);
+            scan = await Task.Run(() => ScanCache(device, target, progress, cts.Token), cts.Token);
             hasScan = true;
             ScanButton.Content = "Scan again";
             long totalBytes = scan.Files.Sum(file => file.Bytes) + (scan.RecycleBin?.Bytes ?? 0);
@@ -583,7 +568,7 @@ public sealed partial class MainWindow : Window
             var rb = scan.RecycleBin ?? new RecycleBinStats(0, 0);
             content.Children.Add(new TextBlock
             {
-                Text = $"{rb.ItemCount:N0} items · {FormatSize(rb.Bytes)} across C: and D: drives.",
+                Text = $"{rb.ItemCount:N0} items · {FormatSize(rb.Bytes)} across {CacheEnvironment.FormatDriveList(device.RecycleBinDrives)}.",
                 Style = (Style)Root.Resources["CategorySizeStyle"]
             });
             content.Children.Add(new TextBlock
@@ -768,7 +753,7 @@ public sealed partial class MainWindow : Window
                 return;
 
             long freeBefore = 0;
-            try { freeBefore = CacheScanner.GetDriveSpace("C").FreeBytes; } catch { }
+            try { freeBefore = CacheScanner.GetDriveSpace(device.SystemDriveRoot).FreeBytes; } catch { }
 
             using var cts = new CancellationTokenSource();
             activeCts = cts;
@@ -780,7 +765,7 @@ public sealed partial class MainWindow : Window
             ShowStatus("Clearing cache", $"Removing selected {TargetName(target)} items.");
 
             var outcome = await Task.Run(
-                () => CacheScanner.DeleteBatch(target, files, emptyRecycleBin, progress, cts.Token));
+                () => CacheScanner.DeleteBatch(target, files, emptyRecycleBin, progress, cts.Token, device.RecycleBinDrives));
 
             if (outcome.TargetRunning)
             {
@@ -795,7 +780,7 @@ public sealed partial class MainWindow : Window
             long? delta = null;
             try
             {
-                long freeAfter = CacheScanner.GetDriveSpace("C").FreeBytes;
+                long freeAfter = CacheScanner.GetDriveSpace(device.SystemDriveRoot).FreeBytes;
                 delta = freeAfter - freeBefore;
             }
             catch { }
@@ -808,7 +793,7 @@ public sealed partial class MainWindow : Window
                 ? $"Cancelled · {outcome.RemovedFiles:N0} files removed ({FormatSize(outcome.RemovedBytes)})"
                 : $"{outcome.RemovedFiles:N0} files removed · {FormatSize(outcome.RemovedBytes)}";
             var details = new List<string>();
-            if (outcome.RecycleBinEmptied) details.Add("Recycle Bin (C: & D:) emptied");
+            if (outcome.RecycleBinEmptied) details.Add($"Recycle Bin ({CacheEnvironment.FormatDriveList(device.RecycleBinDrives)}) emptied");
             if (outcome.PrunedDirectories > 0) details.Add($"{outcome.PrunedDirectories:N0} empty folders removed");
             if (outcome.SkippedFiles > 0) details.Add($"{outcome.SkippedFiles:N0} files ({FormatSize(outcome.SkippedBytes)}) skipped (locked, changed, or protected)");
             if (details.Count == 0) details.Add("Cleanup finished.");
