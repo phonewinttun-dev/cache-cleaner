@@ -16,18 +16,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          global-json-file: global.json
+          targets: x86_64-pc-windows-msvc
 
-      - name: Run cache scanner checks
+      - name: Run offline automated tests
         shell: pwsh
-        run: dotnet run --project CacheScanner.Check
+        run: |
+          cargo test --workspace -- --nocapture
+          cargo run -p cache_scanner_check
 
-      - name: Publish CacheCare
+      - name: Build native Windows x64 release binary
         shell: pwsh
-        run: dotnet publish CodexCacheCare -c Release -o portable
+        run: |
+          cargo build --release -p codex_cache_care
+          New-Item -ItemType Directory -Force -Path portable | Out-Null
+          Copy-Item target\release\CacheCare.exe portable\CacheCare.exe -Force
 
       - name: Compile Windows installer
         shell: pwsh
@@ -38,11 +43,19 @@ jobs:
           }
           & $iscc scripts\installer.iss
 
+      - name: Enforce <10 MB installer size budget
+        shell: pwsh
+        run: |
+          $size = (Get-Item portable\CacheCare-Setup-x64.exe).Length
+          Write-Host ("Installer size: {0:N2} MB ({1:N0} bytes)" -f ($size / 1MB), $size)
+          if ($size -ge 10485760) {
+            throw "CacheCare-Setup-x64.exe exceeded the 10 MB budget ($size bytes)."
+          }
+
       - name: Package portable archive
         shell: pwsh
         run: |
-          $items = Get-ChildItem -Path portable -Exclude "CacheCare-Setup-x64.exe"
-          Compress-Archive -Path $items.FullName -DestinationPath CacheCare-portable-x64.zip -Force
+          Compress-Archive -Path portable\CacheCare.exe -DestinationPath CacheCare-portable-x64.zip -Force
 
       - name: Generate SHA-256 checksums
         shell: pwsh
