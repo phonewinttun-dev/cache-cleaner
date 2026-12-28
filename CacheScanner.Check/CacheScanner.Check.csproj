@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\CodexCacheCare\CacheEnvironment.cs" Link="CacheEnvironment.cs" />
     <Compile Include="..\CodexCacheCare\CacheScanner.cs" Link="CacheScanner.cs" />
     <Compile Include="..\CodexCacheCare\UpdateChecker.cs" Link="UpdateChecker.cs" />
   </ItemGroup>
