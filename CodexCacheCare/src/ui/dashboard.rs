@@ -9,8 +9,8 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, GetClientRect, GetWindowLongPtrW, MoveWindow, SendMessageW, SetWindowLongPtrW,
-    SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON,
-    GWL_STYLE, HMENU, SW_HIDE, SW_SHOW, WM_SETFONT, WS_CHILD, WS_TABSTOP,
+    SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
+    BS_PUSHBUTTON, GWL_STYLE, HMENU, SW_HIDE, SW_SHOW, WM_SETFONT, WS_CHILD, WS_TABSTOP,
     WS_VISIBLE,
 };
 
@@ -36,6 +36,11 @@ const BST_CHECKED: isize = 1;
 const BST_UNCHECKED: isize = 0;
 const SS_LEFT: u32 = 0x0000;
 const SS_RIGHT: u32 = 0x0002;
+const SS_NOPREFIX: u32 = 0x0080;
+
+fn escape_win32_mnemonic(s: &str) -> String {
+    s.replace('&', "&&")
+}
 
 #[derive(Clone, Copy)]
 pub struct CategoryRowControls {
@@ -77,10 +82,18 @@ pub struct DashboardControls {
     pub progress_label: HWND,
     pub progress_bar: HWND,
     pub status_label: HWND,
+    pub drive_card_rect: RECT,
+    pub categories_card_rect: RECT,
 }
 
 impl Default for DashboardControls {
     fn default() -> Self {
+        let empty = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         Self {
             update_label: ptr::null_mut(),
             update_now_btn: ptr::null_mut(),
@@ -102,11 +115,29 @@ impl Default for DashboardControls {
             progress_label: ptr::null_mut(),
             progress_bar: ptr::null_mut(),
             status_label: ptr::null_mut(),
+            drive_card_rect: empty,
+            categories_card_rect: empty,
         }
     }
 }
 
 impl DashboardControls {
+    pub fn is_on_card(&self, ctrl: HWND) -> bool {
+        if ctrl == self.drive_title || ctrl == self.drive_summary || ctrl == self.drive_freed {
+            return true;
+        }
+        for row in &self.rows {
+            if ctrl == row.check || ctrl == row.desc || ctrl == row.metrics {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn is_row_desc(&self, ctrl: HWND) -> bool {
+        self.rows.iter().any(|row| row.desc == ctrl)
+    }
+
     pub fn is_caution_desc(&self, state: &AppState, ctrl: HWND) -> bool {
         let cats = state.active_categories();
         for (idx, row) in self.rows.iter().enumerate() {
@@ -125,14 +156,15 @@ pub fn create_controls(state: &mut AppState) {
     let mut c = DashboardControls::default();
 
     c.update_label = create_static(parent, hinst, "", SS_LEFT);
-    c.update_now_btn = create_button(parent, hinst, "Update now", IDC_BTN_UPDATE_NOW);
-    c.release_notes_btn = create_button(parent, hinst, "View release notes", IDC_BTN_RELEASE_NOTES);
-    c.dismiss_update_btn = create_button(parent, hinst, "Dismiss", IDC_BTN_DISMISS_UPDATE);
+    c.update_now_btn = create_button(parent, hinst, "Update now", IDC_BTN_UPDATE_NOW, false);
+    c.release_notes_btn =
+        create_button(parent, hinst, "View release notes", IDC_BTN_RELEASE_NOTES, false);
+    c.dismiss_update_btn =
+        create_button(parent, hinst, "Dismiss", IDC_BTN_DISMISS_UPDATE, false);
 
     c.title = create_static(parent, hinst, "", SS_LEFT);
     c.subtitle = create_static(parent, hinst, "", SS_LEFT);
 
-    // Tab control with exact v1.3.0 order
     // SAFETY: Standard Win32 TabControl creation.
     c.tab = unsafe {
         CreateWindowExW(
@@ -143,7 +175,7 @@ pub fn create_controls(state: &mut AppState) {
             0,
             0,
             100,
-            32,
+            38,
             parent,
             IDC_TAB as usize as HMENU,
             hinst,
@@ -152,7 +184,7 @@ pub fn create_controls(state: &mut AppState) {
     };
 
     for (idx, target) in CacheTarget::ALL.iter().enumerate() {
-        let mut text = to_wide_str(target.display_name());
+        let mut text = to_wide_str(&escape_win32_mnemonic(target.display_name()));
         let item = TCITEMW {
             mask: TCIF_TEXT,
             dwState: 0,
@@ -186,15 +218,21 @@ pub fn create_controls(state: &mut AppState) {
         c.rows[slot] = CategoryRowControls {
             check: create_checkbox(parent, hinst, "", IDC_CHECK_BASE + slot as u16),
             desc: create_static(parent, hinst, "", SS_LEFT),
-            view_btn: create_button(parent, hinst, "View files", IDC_VIEW_BASE + slot as u16),
+            view_btn: create_button(
+                parent,
+                hinst,
+                "View files",
+                IDC_VIEW_BASE + slot as u16,
+                false,
+            ),
             metrics: create_static(parent, hinst, "", SS_RIGHT),
         };
     }
 
     c.selection_label = create_static(parent, hinst, "No items selected", SS_LEFT);
-    c.scan_btn = create_button(parent, hinst, "Scan cache", IDC_BTN_SCAN);
-    c.review_btn = create_button(parent, hinst, "Review cleanup", IDC_BTN_REVIEW);
-    c.cancel_btn = create_button(parent, hinst, "Cancel", IDC_BTN_CANCEL);
+    c.scan_btn = create_button(parent, hinst, "Scan cache", IDC_BTN_SCAN, true);
+    c.review_btn = create_button(parent, hinst, "Review cleanup", IDC_BTN_REVIEW, false);
+    c.cancel_btn = create_button(parent, hinst, "Cancel", IDC_BTN_CANCEL, false);
     c.progress_label = create_static(parent, hinst, "", SS_LEFT);
     c.progress_bar = create_progress_bar(parent, hinst, false);
     c.status_label = create_static(parent, hinst, "", SS_LEFT);
@@ -233,7 +271,7 @@ pub fn apply_fonts(state: &AppState) {
     set_font(c.status_label, f.regular);
 }
 
-pub fn layout_controls(state: &AppState) {
+pub fn layout_controls(state: &mut AppState) {
     let mut rc = RECT {
         left: 0,
         top: 0,
@@ -243,95 +281,170 @@ pub fn layout_controls(state: &AppState) {
     // SAFETY: state.hwnd is valid.
     unsafe { GetClientRect(state.hwnd, &mut rc) };
 
-    let w = (rc.right - rc.left).max(state.scale(720));
-    let h = (rc.bottom - rc.top).max(state.scale(560));
-    let pad = state.scale(20);
-    let content_w = (w - pad * 2).max(state.scale(600));
-    let c = &state.controls;
+    let win_w = (rc.right - rc.left).max(state.scale(760));
+    let pad = state.scale(24);
+    let avail_w = (win_w - pad * 2).max(state.scale(680));
+    let content_w = avail_w.min(state.scale(1240));
+    let origin_x = pad + (avail_w - content_w) / 2;
 
-    let mut y = pad;
+    let mut y = state.scale(20);
+    let gap = state.scale(12);
 
     // Optional update banner
     if state.update_banner_visible {
-        let btn_h = state.scale(28);
-        let dismiss_w = state.scale(78);
-        let notes_w = state.scale(136);
-        let update_w = state.scale(106);
-        let gap = state.scale(8);
-        let label_w = (content_w - dismiss_w - notes_w - update_w - gap * 3).max(state.scale(200));
+        let btn_h = state.scale(34);
+        let dismiss_w = state.scale(90);
+        let notes_w = state.scale(156);
+        let update_w = state.scale(124);
+        let label_w =
+            (content_w - dismiss_w - notes_w - update_w - gap * 3).max(state.scale(220));
 
-        move_ctrl(c.update_label, pad, y + state.scale(4), label_w, btn_h);
-        move_ctrl(c.update_now_btn, pad + label_w + gap, y, update_w, btn_h);
         move_ctrl(
-            c.release_notes_btn,
-            pad + label_w + gap * 2 + update_w,
+            state.controls.update_label,
+            origin_x,
+            y + state.scale(6),
+            label_w,
+            btn_h,
+        );
+        move_ctrl(
+            state.controls.update_now_btn,
+            origin_x + label_w + gap,
+            y,
+            update_w,
+            btn_h,
+        );
+        move_ctrl(
+            state.controls.release_notes_btn,
+            origin_x + label_w + gap * 2 + update_w,
             y,
             notes_w,
             btn_h,
         );
         move_ctrl(
-            c.dismiss_update_btn,
-            pad + label_w + gap * 3 + update_w + notes_w,
+            state.controls.dismiss_update_btn,
+            origin_x + label_w + gap * 3 + update_w + notes_w,
             y,
             dismiss_w,
             btn_h,
         );
-        show_ctrl(c.update_label, true);
-        show_ctrl(c.update_now_btn, true);
-        show_ctrl(c.release_notes_btn, true);
-        show_ctrl(c.dismiss_update_btn, !state.is_updating);
-        y += btn_h + state.scale(12);
+        show_ctrl(state.controls.update_label, true);
+        show_ctrl(state.controls.update_now_btn, true);
+        show_ctrl(state.controls.release_notes_btn, true);
+        show_ctrl(state.controls.dismiss_update_btn, !state.is_updating);
+        y += btn_h + state.scale(16);
     } else {
-        show_ctrl(c.update_label, false);
-        show_ctrl(c.update_now_btn, false);
-        show_ctrl(c.release_notes_btn, false);
-        show_ctrl(c.dismiss_update_btn, false);
+        show_ctrl(state.controls.update_label, false);
+        show_ctrl(state.controls.update_now_btn, false);
+        show_ctrl(state.controls.release_notes_btn, false);
+        show_ctrl(state.controls.dismiss_update_btn, false);
     }
 
-    // Header & Drive Space side-by-side
-    let drive_w = state.scale(330);
-    let header_w = (content_w - drive_w - state.scale(20)).max(state.scale(300));
-    let drive_x = pad + header_w + state.scale(20);
+    // Header (left) & White Drive Space Card (right)
+    let drive_card_w = state.scale(420);
+    let header_w = (content_w - drive_card_w - state.scale(20)).max(state.scale(320));
+    let drive_card_x = origin_x + header_w + state.scale(20);
+    let card_pad = state.scale(16);
+    let drive_card_h = state.scale(116);
 
-    move_ctrl(c.title, pad, y, header_w, state.scale(30));
-    move_ctrl(c.subtitle, pad, y + state.scale(32), header_w, state.scale(36));
+    move_ctrl(state.controls.title, origin_x, y + state.scale(4), header_w, state.scale(44));
+    move_ctrl(
+        state.controls.subtitle,
+        origin_x,
+        y + state.scale(50),
+        header_w,
+        state.scale(52),
+    );
 
-    move_ctrl(c.drive_title, drive_x, y, drive_w, state.scale(20));
-    move_ctrl(c.drive_bar, drive_x, y + state.scale(22), drive_w, state.scale(14));
-    move_ctrl(c.drive_summary, drive_x, y + state.scale(40), drive_w, state.scale(18));
-    move_ctrl(c.drive_freed, drive_x, y + state.scale(58), drive_w, state.scale(18));
+    state.controls.drive_card_rect = RECT {
+        left: drive_card_x,
+        top: y,
+        right: drive_card_x + drive_card_w,
+        bottom: y + drive_card_h,
+    };
+    let drive_inner_x = drive_card_x + card_pad;
+    let drive_inner_w = drive_card_w - card_pad * 2;
+    move_ctrl(
+        state.controls.drive_title,
+        drive_inner_x,
+        y + state.scale(12),
+        drive_inner_w,
+        state.scale(26),
+    );
+    move_ctrl(
+        state.controls.drive_bar,
+        drive_inner_x,
+        y + state.scale(42),
+        drive_inner_w,
+        state.scale(16),
+    );
+    move_ctrl(
+        state.controls.drive_summary,
+        drive_inner_x,
+        y + state.scale(64),
+        drive_inner_w,
+        state.scale(24),
+    );
+    move_ctrl(
+        state.controls.drive_freed,
+        drive_inner_x,
+        y + state.scale(88),
+        drive_inner_w,
+        state.scale(22),
+    );
 
-    y += state.scale(84);
+    y += drive_card_h + state.scale(16);
 
     // 4-tab bar
-    let tab_h = state.scale(32);
-    move_ctrl(c.tab, pad, y, content_w, tab_h);
+    let tab_h = state.scale(40);
+    move_ctrl(state.controls.tab, origin_x, y, content_w, tab_h);
     y += tab_h + state.scale(10);
 
     // Protected data notice
-    let notice_h = state.scale(34);
-    move_ctrl(c.protected_notice, pad, y, content_w, notice_h);
-    y += notice_h + state.scale(8);
+    let notice_h = state.scale(46);
+    move_ctrl(state.controls.protected_notice, origin_x, y, content_w, notice_h);
+    y += notice_h + state.scale(10);
 
-    // Category rows
-    let row_h = state.scale(56);
-    let metrics_w = state.scale(130);
-    let view_w = state.scale(96);
-    let gap = state.scale(10);
-    let left_w = (content_w - metrics_w - view_w - gap * 2).max(state.scale(260));
+    // Categories white card panel
     let cats = state.active_categories();
+    let row_h = state.scale(80);
+    let card_top = y;
+    let card_inner_pad = state.scale(18);
+    let card_inner_x = origin_x + card_inner_pad;
+    let card_inner_w = content_w - card_inner_pad * 2;
+    let metrics_w = state.scale(172);
+    let view_w = state.scale(122);
+    let left_w = (card_inner_w - metrics_w - view_w - gap * 2).max(state.scale(280));
 
-    for (slot, row) in c.rows.iter().enumerate() {
+    let mut row_y = card_top + state.scale(12);
+    for (slot, row) in state.controls.rows.iter().enumerate() {
         if slot < cats.len() {
-            move_ctrl(row.check, pad, y, left_w, state.scale(22));
-            move_ctrl(row.desc, pad + state.scale(20), y + state.scale(22), left_w - state.scale(20), state.scale(30));
-            move_ctrl(row.view_btn, pad + left_w + gap, y + state.scale(10), view_w, state.scale(28));
-            move_ctrl(row.metrics, pad + left_w + gap * 2 + view_w, y + state.scale(10), metrics_w, state.scale(32));
+            move_ctrl(row.check, card_inner_x, row_y, left_w, state.scale(30));
+            move_ctrl(
+                row.desc,
+                card_inner_x + state.scale(26),
+                row_y + state.scale(30),
+                left_w - state.scale(26),
+                state.scale(42),
+            );
+            move_ctrl(
+                row.view_btn,
+                card_inner_x + left_w + gap,
+                row_y + state.scale(16),
+                view_w,
+                state.scale(36),
+            );
+            move_ctrl(
+                row.metrics,
+                card_inner_x + left_w + gap * 2 + view_w,
+                row_y + state.scale(8),
+                metrics_w,
+                state.scale(56),
+            );
             show_ctrl(row.check, true);
             show_ctrl(row.desc, true);
             show_ctrl(row.view_btn, true);
             show_ctrl(row.metrics, true);
-            y += row_h;
+            row_y += row_h;
         } else {
             show_ctrl(row.check, false);
             show_ctrl(row.desc, false);
@@ -340,66 +453,117 @@ pub fn layout_controls(state: &AppState) {
         }
     }
 
-    // Bottom action & status bar anchored cleanly below rows (or near bottom)
-    let footer_y = y.max(h - state.scale(128)) + state.scale(8);
-    let btn_h = state.scale(32);
-    let scan_w = state.scale(116);
-    let review_w = state.scale(132);
-    let cancel_w = state.scale(88);
-    let sel_w = (content_w - scan_w - review_w - cancel_w - gap * 3).max(state.scale(160));
+    let card_bottom = row_y + state.scale(8);
+    state.controls.categories_card_rect = RECT {
+        left: origin_x,
+        top: card_top,
+        right: origin_x + content_w,
+        bottom: card_bottom,
+    };
 
-    move_ctrl(c.selection_label, pad, footer_y + state.scale(6), sel_w, state.scale(22));
-    move_ctrl(c.scan_btn, pad + sel_w + gap, footer_y, scan_w, btn_h);
-    move_ctrl(c.review_btn, pad + sel_w + gap * 2 + scan_w, footer_y, review_w, btn_h);
+    // Action bar directly below categories card
+    let footer_y = card_bottom + state.scale(18);
+    let btn_h = state.scale(38);
+    let scan_w = state.scale(136);
+    let review_w = state.scale(156);
+    let cancel_w = state.scale(100);
+    let sel_w = (content_w - scan_w - review_w - cancel_w - gap * 3).max(state.scale(180));
+
     move_ctrl(
-        c.cancel_btn,
-        pad + sel_w + gap * 3 + scan_w + review_w,
+        state.controls.selection_label,
+        origin_x,
+        footer_y + state.scale(8),
+        sel_w,
+        state.scale(26),
+    );
+    move_ctrl(
+        state.controls.scan_btn,
+        origin_x + sel_w + gap,
+        footer_y,
+        scan_w,
+        btn_h,
+    );
+    move_ctrl(
+        state.controls.review_btn,
+        origin_x + sel_w + gap * 2 + scan_w,
+        footer_y,
+        review_w,
+        btn_h,
+    );
+    move_ctrl(
+        state.controls.cancel_btn,
+        origin_x + sel_w + gap * 3 + scan_w + review_w,
         footer_y,
         cancel_w,
         btn_h,
     );
 
-    let prog_y = footer_y + btn_h + state.scale(10);
-    let prog_bar_w = state.scale(240);
+    let prog_y = footer_y + btn_h + state.scale(12);
+    let prog_bar_w = state.scale(280);
     move_ctrl(
-        c.progress_label,
-        pad,
+        state.controls.progress_label,
+        origin_x,
         prog_y,
         (content_w - prog_bar_w - gap).max(state.scale(200)),
+        state.scale(22),
+    );
+    move_ctrl(
+        state.controls.progress_bar,
+        origin_x + content_w - prog_bar_w,
+        prog_y + state.scale(2),
+        prog_bar_w,
         state.scale(18),
     );
-    move_ctrl(c.progress_bar, pad + content_w - prog_bar_w, prog_y, prog_bar_w, state.scale(16));
 
-    let status_y = prog_y + state.scale(24);
-    move_ctrl(c.status_label, pad, status_y, content_w, state.scale(36));
+    let status_y = prog_y + state.scale(28);
+    move_ctrl(
+        state.controls.status_label,
+        origin_x,
+        status_y,
+        content_w,
+        state.scale(44),
+    );
 }
 
-pub fn sync_ui(state: &AppState) {
-    let c = &state.controls;
+pub fn sync_ui(state: &mut AppState) {
     let recycle_label = env::format_drive_list(&state.device.recycle_bin_drives);
 
-    set_text(c.update_label, &state.update_banner_text);
+    set_text(state.controls.update_label, &state.update_banner_text);
     enable_ctrl(
-        c.update_now_btn,
+        state.controls.update_now_btn,
         !state.is_busy && !state.is_updating && state.available_update.is_some(),
     );
-    show_ctrl(c.dismiss_update_btn, state.update_banner_visible && !state.is_updating);
+    show_ctrl(
+        state.controls.dismiss_update_btn,
+        state.update_banner_visible && !state.is_updating,
+    );
 
-    set_text(c.title, state.active_target.header_title());
-    set_text(c.subtitle, &state.active_target.subtitle(&recycle_label));
-    set_text(c.protected_notice, state.active_target.protected_data_notice());
+    set_text(state.controls.title, state.active_target.header_title());
+    set_text(
+        state.controls.subtitle,
+        &state.active_target.subtitle(&recycle_label),
+    );
+    set_text(
+        state.controls.protected_notice,
+        state.active_target.protected_data_notice(),
+    );
 
     // Drive space card
     let drive_label = state.device.system_drive_label();
-    set_text(c.drive_title, &format!("{drive_label} Drive space"));
+    set_text(state.controls.drive_title, &format!("{drive_label} Drive space"));
     if let Some(info) = &state.drive_space {
         // SAFETY: Setting standard progress bar range and position.
         unsafe {
-            SendMessageW(c.drive_bar, PBM_SETRANGE32, 0, 100);
-            SendMessageW(c.drive_bar, PBM_SETPOS, info.used_percent.round() as usize, 0);
+            SendMessageW(state.controls.drive_bar, PBM_SETRANGE32, 0, 100);
+            SendMessageW(
+                state.controls.drive_bar,
+                PBM_SETPOS,
+                info.used_percent.round() as usize,
+                0,
+            );
         }
         set_text(
-            c.drive_summary,
+            state.controls.drive_summary,
             &format!(
                 "{} used of {} ({:.1}%) · {} free",
                 format_size(info.used_bytes),
@@ -409,7 +573,10 @@ pub fn sync_ui(state: &AppState) {
             ),
         );
     } else {
-        set_text(c.drive_summary, &format!("Unable to read {drive_label} drive space."));
+        set_text(
+            state.controls.drive_summary,
+            &format!("Unable to read {drive_label} drive space."),
+        );
     }
 
     if let Some(delta) = state.last_freed_delta {
@@ -418,27 +585,27 @@ pub fn sync_ui(state: &AppState) {
         } else {
             "Drive free space refreshed".to_string()
         };
-        set_text(c.drive_freed, &delta_text);
+        set_text(state.controls.drive_freed, &delta_text);
     } else {
-        set_text(c.drive_freed, "");
+        set_text(state.controls.drive_freed, "");
     }
 
-    enable_ctrl(c.tab, !state.is_busy);
+    enable_ctrl(state.controls.tab, !state.is_busy);
 
     // Categories
     let cats = state.active_categories();
     let mut selected_items = 0u64;
     let mut selected_bytes = 0u64;
 
-    for (slot, row) in c.rows.iter().enumerate() {
+    for (slot, row) in state.controls.rows.iter().enumerate() {
         if let Some(cat) = cats.get(slot) {
             let (count, bytes) = state.scan.category_stats(cat.kind);
             let title_text = if cat.is_caution {
-                format!("{} [Caution]", cat.title)
+                format!("{}  [Caution]", cat.title)
             } else {
                 cat.title.clone()
             };
-            set_text(row.check, &title_text);
+            set_text(row.check, &escape_win32_mnemonic(&title_text));
             set_text(row.desc, &cat.description);
 
             let checked = state.selected_kinds.contains(&cat.kind) && count > 0;
@@ -447,7 +614,11 @@ pub fn sync_ui(state: &AppState) {
                 SendMessageW(
                     row.check,
                     BM_SETCHECK,
-                    if checked { BST_CHECKED as usize } else { BST_UNCHECKED as usize },
+                    if checked {
+                        BST_CHECKED as usize
+                    } else {
+                        BST_UNCHECKED as usize
+                    },
                     0,
                 );
             }
@@ -480,24 +651,27 @@ pub fn sync_ui(state: &AppState) {
             format_size(selected_bytes)
         )
     };
-    set_text(c.selection_label, &sel_text);
+    set_text(state.controls.selection_label, &sel_text);
 
     set_text(
-        c.scan_btn,
+        state.controls.scan_btn,
         if state.has_scan { "Scan again" } else { "Scan cache" },
     );
-    enable_ctrl(c.scan_btn, !state.is_busy);
-    enable_ctrl(c.review_btn, !state.is_busy && selected_items > 0);
-    enable_ctrl(c.cancel_btn, state.is_busy && state.active_cancel.is_some());
+    enable_ctrl(state.controls.scan_btn, !state.is_busy);
+    enable_ctrl(state.controls.review_btn, !state.is_busy && selected_items > 0);
+    enable_ctrl(
+        state.controls.cancel_btn,
+        state.is_busy && state.active_cancel.is_some(),
+    );
 
-    set_text(c.progress_label, &state.progress_text);
-    show_ctrl(c.progress_label, state.is_busy);
-    show_ctrl(c.progress_bar, state.is_busy);
+    set_text(state.controls.progress_label, &state.progress_text);
+    show_ctrl(state.controls.progress_label, state.is_busy);
+    show_ctrl(state.controls.progress_bar, state.is_busy);
     if !state.is_busy {
         set_progress_state(state, 0, 100, false);
     }
 
-    set_text(c.status_label, &state.status_text);
+    set_text(state.controls.status_label, &state.status_text);
     layout_controls(state);
 }
 
@@ -551,7 +725,12 @@ pub fn toggle_category_slot(state: &mut AppState, slot: usize) {
     sync_ui(state);
 }
 
-fn create_static(parent: HWND, hinst: windows_sys::Win32::Foundation::HINSTANCE, text: &str, align: u32) -> HWND {
+fn create_static(
+    parent: HWND,
+    hinst: windows_sys::Win32::Foundation::HINSTANCE,
+    text: &str,
+    align: u32,
+) -> HWND {
     let cls = to_wide_str("STATIC");
     let txt = to_wide_str(text);
     // SAFETY: Standard STATIC control creation.
@@ -560,11 +739,11 @@ fn create_static(parent: HWND, hinst: windows_sys::Win32::Foundation::HINSTANCE,
             0,
             cls.as_ptr(),
             txt.as_ptr(),
-            WS_CHILD | WS_VISIBLE | align,
+            WS_CHILD | WS_VISIBLE | SS_NOPREFIX | align,
             0,
             0,
             100,
-            20,
+            24,
             parent,
             ptr::null_mut(),
             hinst,
@@ -573,20 +752,31 @@ fn create_static(parent: HWND, hinst: windows_sys::Win32::Foundation::HINSTANCE,
     }
 }
 
-fn create_button(parent: HWND, hinst: windows_sys::Win32::Foundation::HINSTANCE, text: &str, id: u16) -> HWND {
+fn create_button(
+    parent: HWND,
+    hinst: windows_sys::Win32::Foundation::HINSTANCE,
+    text: &str,
+    id: u16,
+    is_default: bool,
+) -> HWND {
     let cls = to_wide_str("BUTTON");
     let txt = to_wide_str(text);
+    let btn_style = if is_default {
+        BS_DEFPUSHBUTTON as u32
+    } else {
+        BS_PUSHBUTTON as u32
+    };
     // SAFETY: Standard BUTTON control creation.
     unsafe {
         CreateWindowExW(
             0,
             cls.as_ptr(),
             txt.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | btn_style,
             0,
             0,
-            100,
-            28,
+            120,
+            36,
             parent,
             id as usize as HMENU,
             hinst,
@@ -595,7 +785,12 @@ fn create_button(parent: HWND, hinst: windows_sys::Win32::Foundation::HINSTANCE,
     }
 }
 
-fn create_checkbox(parent: HWND, hinst: windows_sys::Win32::Foundation::HINSTANCE, text: &str, id: u16) -> HWND {
+fn create_checkbox(
+    parent: HWND,
+    hinst: windows_sys::Win32::Foundation::HINSTANCE,
+    text: &str,
+    id: u16,
+) -> HWND {
     let cls = to_wide_str("BUTTON");
     let txt = to_wide_str(text);
     // SAFETY: Standard checkbox BUTTON creation.
@@ -607,8 +802,8 @@ fn create_checkbox(parent: HWND, hinst: windows_sys::Win32::Foundation::HINSTANC
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX as u32,
             0,
             0,
-            200,
-            22,
+            240,
+            28,
             parent,
             id as usize as HMENU,
             hinst,
@@ -617,7 +812,11 @@ fn create_checkbox(parent: HWND, hinst: windows_sys::Win32::Foundation::HINSTANC
     }
 }
 
-fn create_progress_bar(parent: HWND, hinst: windows_sys::Win32::Foundation::HINSTANCE, marquee: bool) -> HWND {
+fn create_progress_bar(
+    parent: HWND,
+    hinst: windows_sys::Win32::Foundation::HINSTANCE,
+    marquee: bool,
+) -> HWND {
     let style = WS_CHILD | WS_VISIBLE | if marquee { PBS_MARQUEE } else { 0 };
     // SAFETY: Standard Win32 progress bar creation.
     unsafe {
@@ -628,7 +827,7 @@ fn create_progress_bar(parent: HWND, hinst: windows_sys::Win32::Foundation::HINS
             style,
             0,
             0,
-            200,
+            240,
             16,
             parent,
             ptr::null_mut(),

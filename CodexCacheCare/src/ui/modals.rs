@@ -11,13 +11,13 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetActiveWindow, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, LoadCursorW, MoveWindow,
-    RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW, CW_USEDEFAULT, EN_CHANGE,
-    ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, HMENU, IDC_ARROW, MSG,
-    SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_NOTIFY,
-    WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_CLIENTEDGE, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, LoadCursorW,
+    MoveWindow, RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW, EN_CHANGE, ES_AUTOHSCROLL,
+    ES_MULTILINE, ES_READONLY, GWLP_USERDATA, HMENU, IDC_ARROW, MSG, SW_SHOW, WM_CLOSE, WM_COMMAND,
+    WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_NOTIFY, WM_SETFONT, WM_SIZE, WNDCLASSEXW,
+    WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_POPUP, WS_SYSMENU,
+    WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
 };
 
 use codex_cache_care::env::{self, DeviceEnvironment};
@@ -34,6 +34,25 @@ const IDC_MODAL_LIST: u16 = 2002;
 const IDC_MODAL_CLOSE: u16 = 2003;
 const IDC_MODAL_CONFIRM: u16 = 2004;
 const SS_LEFT: u32 = 0x0000;
+const SS_NOPREFIX: u32 = 0x0080;
+
+fn centered_pos(parent: HWND, width: i32, height: i32) -> (i32, i32) {
+    let mut prc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: parent is a valid top-level HWND.
+    let ok = unsafe { GetWindowRect(parent, &mut prc) } != 0;
+    if ok && prc.right > prc.left && prc.bottom > prc.top {
+        let x = prc.left + ((prc.right - prc.left) - width) / 2;
+        let y = prc.top + ((prc.bottom - prc.top) - height) / 2;
+        (x.max(0), y.max(0))
+    } else {
+        (100, 100)
+    }
+}
 
 static REGISTER_VIEW_CLASS: Once = Once::new();
 static REGISTER_REVIEW_CLASS: Once = Once::new();
@@ -58,7 +77,7 @@ struct ViewFilesState<'a> {
 
 impl ViewFilesState<'_> {
     fn scale(&self, px: i32) -> i32 {
-        (px * self.dpi as i32) / 96
+        (px * self.dpi as i32 + 48) / 96
     }
 
     fn update_filter(&mut self) {
@@ -110,20 +129,20 @@ impl ViewFilesState<'_> {
         };
         // SAFETY: hwnd is valid.
         unsafe { GetClientRect(hwnd, &mut rc) };
-        let w = (rc.right - rc.left).max(self.scale(480));
-        let h = (rc.bottom - rc.top).max(self.scale(340));
-        let pad = self.scale(16);
+        let w = (rc.right - rc.left).max(self.scale(520));
+        let h = (rc.bottom - rc.top).max(self.scale(380));
+        let pad = self.scale(20);
         let cw = w - pad * 2;
-        let btn_w = self.scale(96);
-        let btn_h = self.scale(30);
+        let btn_w = self.scale(110);
+        let btn_h = self.scale(36);
 
         if self.category.kind == CacheKind::SystemRecycleBin {
             move_hwnd(self.summary_hwnd, pad, pad, cw, h - pad * 3 - btn_h);
         } else {
-            move_hwnd(self.summary_hwnd, pad, pad, cw, self.scale(24));
-            move_hwnd(self.search_hwnd, pad, pad + self.scale(28), cw, self.scale(26));
-            let list_y = pad + self.scale(62);
-            let list_h = (h - list_y - btn_h - pad * 2).max(self.scale(120));
+            move_hwnd(self.summary_hwnd, pad, pad, cw, self.scale(28));
+            move_hwnd(self.search_hwnd, pad, pad + self.scale(34), cw, self.scale(32));
+            let list_y = pad + self.scale(76);
+            let list_h = (h - list_y - btn_h - pad * 2).max(self.scale(140));
             move_hwnd(self.list_hwnd, pad, list_y, cw, list_h);
         }
         move_hwnd(self.close_hwnd, w - pad - btn_w, h - pad - btn_h, btn_w, btn_h);
@@ -187,8 +206,9 @@ pub fn show_view_files_modal(
     };
 
     let title = to_wide_str(&format!("{} — Files", category.title));
-    let w = (860 * dpi as i32) / 96;
-    let h = (580 * dpi as i32) / 96;
+    let w = (960 * dpi as i32 + 48) / 96;
+    let h = (640 * dpi as i32 + 48) / 96;
+    let (x, y) = centered_pos(parent, w, h);
 
     // SAFETY: Modal window owns pointer to stack `state` only for the duration of this modal loop.
     unsafe {
@@ -198,8 +218,8 @@ pub fn show_view_files_modal(
             class_name.as_ptr(),
             title.as_ptr(),
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            x,
+            y,
             w,
             h,
             parent,
@@ -272,7 +292,7 @@ unsafe extern "system" fn view_files_wnd_proc(
                 0,
                 static_cls.as_ptr(),
                 wide.as_ptr(),
-                WS_CHILD | WS_VISIBLE | SS_LEFT,
+                WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_LEFT,
                 0,
                 0,
                 400,
@@ -288,7 +308,7 @@ unsafe extern "system" fn view_files_wnd_proc(
                 0,
                 static_cls.as_ptr(),
                 ptr::null(),
-                WS_CHILD | WS_VISIBLE | SS_LEFT,
+                WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_LEFT,
                 0,
                 0,
                 400,
@@ -339,9 +359,9 @@ unsafe extern "system" fn view_files_wnd_proc(
             );
             SendMessageW(state.list_hwnd, WM_SETFONT, state.fonts.regular as usize, 1);
 
-            insert_column(state.list_hwnd, 0, "File Path", state.scale(530), LVCFMT_LEFT);
-            insert_column(state.list_hwnd, 1, "Modified", state.scale(140), LVCFMT_LEFT);
-            insert_column(state.list_hwnd, 2, "Size", state.scale(110), LVCFMT_RIGHT);
+            insert_column(state.list_hwnd, 0, "File Path", state.scale(600), LVCFMT_LEFT);
+            insert_column(state.list_hwnd, 1, "Modified", state.scale(160), LVCFMT_LEFT);
+            insert_column(state.list_hwnd, 2, "Size", state.scale(120), LVCFMT_RIGHT);
 
             state.update_filter();
         }
@@ -431,7 +451,7 @@ struct ReviewState<'a> {
 
 impl ReviewState<'_> {
     fn scale(&self, px: i32) -> i32 {
-        (px * self.dpi as i32) / 96
+        (px * self.dpi as i32 + 48) / 96
     }
 
     fn layout(&self, hwnd: HWND) {
@@ -443,13 +463,13 @@ impl ReviewState<'_> {
         };
         // SAFETY: hwnd is valid.
         unsafe { GetClientRect(hwnd, &mut rc) };
-        let w = (rc.right - rc.left).max(self.scale(460));
-        let h = (rc.bottom - rc.top).max(self.scale(300));
-        let pad = self.scale(16);
-        let btn_h = self.scale(30);
-        let cancel_w = self.scale(96);
-        let confirm_w = self.scale(132);
-        let gap = self.scale(10);
+        let w = (rc.right - rc.left).max(self.scale(500));
+        let h = (rc.bottom - rc.top).max(self.scale(340));
+        let pad = self.scale(20);
+        let btn_h = self.scale(36);
+        let cancel_w = self.scale(110);
+        let confirm_w = self.scale(152);
+        let gap = self.scale(12);
 
         move_hwnd(self.edit_hwnd, pad, pad, w - pad * 2, h - pad * 3 - btn_h);
         move_hwnd(
@@ -543,8 +563,9 @@ pub fn show_review_cleanup_modal(
     };
 
     let title = to_wide_str(&format!("Clear selected {} items?", target.display_name()));
-    let w = (620 * dpi as i32) / 96;
-    let h = (440 * dpi as i32) / 96;
+    let w = (680 * dpi as i32 + 48) / 96;
+    let h = (480 * dpi as i32 + 48) / 96;
+    let (x, y) = centered_pos(parent, w, h);
 
     // SAFETY: Modal window owns stack `state` only during modal loop.
     unsafe {
@@ -554,8 +575,8 @@ pub fn show_review_cleanup_modal(
             class_name.as_ptr(),
             title.as_ptr(),
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            x,
+            y,
             w,
             h,
             parent,

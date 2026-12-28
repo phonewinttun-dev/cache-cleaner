@@ -9,23 +9,26 @@ use std::thread;
 
 use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, CreateSolidBrush, DeleteObject, FillRect, InvalidateRect, SetBkColor, SetBkMode,
-    SetTextColor, HBRUSH, HDC, HFONT, TRANSPARENT,
+    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+    InvalidateRect, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, HBRUSH, HDC,
+    HFONT, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES,
     ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, NMHDR, TCN_SELCHANGE,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT,
-    GWLP_USERDATA, HMENU, IDC_ARROW, IDI_APPLICATION, MB_ICONWARNING, MB_OK, MSG, SW_SHOWMAXIMIZED,
-    WM_APP, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_NOTIFY, WM_SIZE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, HMENU, IDC_ARROW, IDI_APPLICATION, MB_ICONWARNING,
+    MB_OK, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWMAXIMIZED, WM_APP, WM_COMMAND, WM_CREATE,
+    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_NOTIFY,
+    WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use codex_cache_care::cleaner;
@@ -46,9 +49,11 @@ use self::dashboard::{
 pub const WM_APP_EVENT: u32 = WM_APP + 1;
 
 const BG_COLOR: COLORREF = 0x00F6_F4F3; // RGB(243, 244, 246)
+const CARD_COLOR: COLORREF = 0x00FF_FFFF; // RGB(255, 255, 255)
+const BORDER_COLOR: COLORREF = 0x00DB_D5D1; // RGB(209, 213, 219)
 const TEXT_DARK: COLORREF = 0x0027_1811; // RGB(17, 24, 39)
 const TEXT_MUTED: COLORREF = 0x0063_554B; // RGB(75, 85, 99)
-const TEXT_CAUTION: COLORREF = 0x0009_53B4; // RGB(180, 83, 9)
+const TEXT_CAUTION: COLORREF = 0x0012_349A; // RGB(154, 52, 18) (#9A3412, 6.7:1 on white)
 const TEXT_ERROR: COLORREF = 0x001C_1CB9; // RGB(185, 28, 28)
 
 pub enum WorkerEvent {
@@ -78,10 +83,10 @@ pub struct UiFonts {
 impl UiFonts {
     pub fn create(dpi: u32) -> Self {
         Self {
-            title: make_font(dpi, 18, 700),
-            bold: make_font(dpi, 11, 600),
-            regular: make_font(dpi, 10, 400),
-            small: make_font(dpi, 9, 400),
+            title: make_font(dpi, 24, 700),
+            bold: make_font(dpi, 13, 600),
+            regular: make_font(dpi, 12, 400),
+            small: make_font(dpi, 11, 400),
         }
     }
 
@@ -100,7 +105,7 @@ impl UiFonts {
 }
 
 fn make_font(dpi: u32, pt: i32, weight: i32) -> HFONT {
-    let height = -((pt * dpi as i32) / 72);
+    let height = -((pt * dpi as i32 + 36) / 72);
     let face = to_wide_str("Segoe UI");
     // SAFETY: face is NUL-terminated UTF-16 font name.
     unsafe {
@@ -129,6 +134,7 @@ pub struct AppState {
     pub dpi: u32,
     pub fonts: UiFonts,
     pub bg_brush: HBRUSH,
+    pub card_brush: HBRUSH,
     pub device: DeviceEnvironment,
     pub descriptors: Vec<CategoryDescriptor>,
     pub active_target: CacheTarget,
@@ -157,8 +163,9 @@ impl AppState {
         let descriptors = build_category_descriptors(&device.windows_dir, &recycle_label);
         let drive_space = win_api::get_drive_space(&device.system_drive_root).ok();
 
-        // SAFETY: CreateSolidBrush returns a valid GDI HBRUSH freed in Drop.
+        // SAFETY: CreateSolidBrush returns valid GDI HBRUSH handles freed in Drop.
         let bg_brush = unsafe { CreateSolidBrush(BG_COLOR) };
+        let card_brush = unsafe { CreateSolidBrush(CARD_COLOR) };
 
         Self {
             hwnd: ptr::null_mut(),
@@ -166,6 +173,7 @@ impl AppState {
             dpi: 96,
             fonts: UiFonts::create(96),
             bg_brush,
+            card_brush,
             device,
             descriptors,
             active_target: CacheTarget::System,
@@ -189,7 +197,7 @@ impl AppState {
     }
 
     pub fn scale(&self, px: i32) -> i32 {
-        (px * self.dpi as i32) / 96
+        (px * self.dpi as i32 + 48) / 96
     }
 
     pub fn active_categories(&self) -> Vec<CategoryDescriptor> {
@@ -419,6 +427,8 @@ impl AppState {
             next.display_name()
         );
         dashboard::sync_ui(self);
+        // SAFETY: Redraw cards when active category row count changes.
+        unsafe { InvalidateRect(self.hwnd, ptr::null(), 1) };
     }
 
     fn drain_events(&mut self) {
@@ -522,7 +532,12 @@ impl AppState {
                         let body = to_wide_str(msg);
                         // SAFETY: hwnd is valid and strings are NUL-terminated UTF-16.
                         unsafe {
-                            MessageBoxW(self.hwnd, body.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING);
+                            MessageBoxW(
+                                self.hwnd,
+                                body.as_ptr(),
+                                title.as_ptr(),
+                                MB_OK | MB_ICONWARNING,
+                            );
                         }
                         dashboard::sync_ui(self);
                         continue;
@@ -587,6 +602,8 @@ impl AppState {
                         self.update_error = false;
                         dashboard::layout_controls(self);
                         dashboard::sync_ui(self);
+                        // SAFETY: Redraw cards after banner shifts layout downward.
+                        unsafe { InvalidateRect(self.hwnd, ptr::null(), 1) };
                     }
                 }
                 WorkerEvent::UpdateDownloadProgress(p) => {
@@ -640,10 +657,19 @@ impl Drop for AppState {
             // SAFETY: bg_brush was created by CreateSolidBrush.
             unsafe { DeleteObject(self.bg_brush) };
         }
+        if !self.card_brush.is_null() {
+            // SAFETY: card_brush was created by CreateSolidBrush.
+            unsafe { DeleteObject(self.card_brush) };
+        }
     }
 }
 
 pub fn run() {
+    // SAFETY: Explicit PerMonitorV2 DPI awareness before creating any window (defense-in-depth alongside app.manifest).
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
     let icc = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
         dwICC: ICC_STANDARD_CLASSES | ICC_TAB_CLASSES | ICC_PROGRESS_CLASS | ICC_LISTVIEW_CLASSES,
@@ -699,8 +725,8 @@ pub fn run() {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1100,
-            780,
+            1160,
+            820,
             ptr::null_mut(),
             ptr::null_mut() as HMENU,
             hinstance,
@@ -725,6 +751,19 @@ pub fn run() {
             DispatchMessageW(&msg);
         }
     }
+}
+
+unsafe fn paint_card(hdc: HDC, rect: RECT, radius: i32, card_brush: HBRUSH) {
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    let pen = CreatePen(PS_SOLID, 1, BORDER_COLOR);
+    let old_pen = SelectObject(hdc, pen);
+    let old_brush = SelectObject(hdc, card_brush);
+    RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen);
 }
 
 unsafe extern "system" fn main_wnd_proc(
@@ -772,7 +811,18 @@ unsafe extern "system" fn main_wnd_proc(
                 state.fonts.destroy();
                 state.fonts = UiFonts::create(new_dpi);
                 dashboard::apply_fonts(state);
+                let suggested = &*(lparam as *const RECT);
+                SetWindowPos(
+                    hwnd,
+                    ptr::null_mut(),
+                    suggested.left,
+                    suggested.top,
+                    suggested.right - suggested.left,
+                    suggested.bottom - suggested.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
                 dashboard::layout_controls(state);
+                InvalidateRect(hwnd, ptr::null(), 1);
             }
             0
         }
@@ -788,24 +838,46 @@ unsafe extern "system" fn main_wnd_proc(
             FillRect(hdc, &rect, state.bg_brush);
             1
         }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let radius = state.scale(10);
+            paint_card(hdc, state.controls.drive_card_rect, radius, state.card_brush);
+            paint_card(
+                hdc,
+                state.controls.categories_card_rect,
+                radius,
+                state.card_brush,
+            );
+            EndPaint(hwnd, &ps);
+            0
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let hdc = wparam as HDC;
             let ctrl = lparam as HWND;
+            let on_card = state.controls.is_on_card(ctrl);
             SetBkMode(hdc, TRANSPARENT as i32);
-            SetBkColor(hdc, BG_COLOR);
+            SetBkColor(hdc, if on_card { CARD_COLOR } else { BG_COLOR });
+
             if ctrl == state.controls.update_label && state.update_error {
                 SetTextColor(hdc, TEXT_ERROR);
+            } else if state.controls.is_caution_desc(state, ctrl) {
+                SetTextColor(hdc, TEXT_CAUTION);
             } else if ctrl == state.controls.subtitle
                 || ctrl == state.controls.protected_notice
                 || ctrl == state.controls.drive_summary
+                || state.controls.is_row_desc(ctrl)
             {
                 SetTextColor(hdc, TEXT_MUTED);
-            } else if state.controls.is_caution_desc(state, ctrl) {
-                SetTextColor(hdc, TEXT_CAUTION);
             } else {
                 SetTextColor(hdc, TEXT_DARK);
             }
-            state.bg_brush as LRESULT
+
+            if on_card {
+                state.card_brush as LRESULT
+            } else {
+                state.bg_brush as LRESULT
+            }
         }
         WM_NOTIFY => {
             let nm = &*(lparam as *const NMHDR);
@@ -829,6 +901,7 @@ unsafe extern "system" fn main_wnd_proc(
                         state.update_banner_visible = false;
                         dashboard::layout_controls(state);
                         dashboard::sync_ui(state);
+                        InvalidateRect(hwnd, ptr::null(), 1);
                     }
                 }
                 id if (IDC_CHECK_BASE..IDC_CHECK_BASE + MAX_CATEGORY_SLOTS as u16).contains(&id) => {
