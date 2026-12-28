@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using CodexCacheCare;
 
 string root = Directory.CreateTempSubdirectory("CacheCareCheck-").FullName;
+var createdJunctions = new List<string>();
 try
 {
     // 1. Codex scanner checks
@@ -79,6 +81,7 @@ try
     Put("external-target/secret.txt");
     string junctionPath = Path.Combine(agyProfile, "Cache", "linked-dir");
     bool junctionCreated = TryCreateJunction(junctionPath, linkTargetDir);
+    if (junctionCreated) createdJunctions.Add(junctionPath);
 
     var agyScan = CacheScanner.ScanAntigravity(agyProfile, agyHome);
     Assert(agyScan.Files.Count(f => f.Kind == CacheKind.AntigravityDesktop) == 10, "All 10 Antigravity desktop/webview/shader caches found.");
@@ -229,16 +232,158 @@ try
     Assert(!UpdateChecker.VerifyFileSha256(sampleInstaller, $"{new string('0', 64)}  Other.exe").IsValid, "Rejects missing checksum entry.");
     Assert(!UpdateChecker.VerifyFileSha256(sampleInstaller, "not a valid manifest").IsValid, "Rejects malformed manifest.");
 
-    Console.WriteLine($"Cache scanner & update checker checks passed. (junctionTest={junctionCreated}, C: {cDrive.FreeBytes / (1024.0 * 1024 * 1024):N1} GB free)");
+    // 7. Post-scan TOCTOU intermediate-directory junction swap security check (004 T007)
+    string toctouRoot = PutDir("toctou-root");
+    string toctouSubDir = PutDir("toctou-root/sub");
+    string toctouNestedFile = Put("toctou-root/sub/target.tmp");
+    string toctouSafeDir = PutDir("toctou-root/safe-dir");
+    string toctouSafeFile = Put("toctou-root/safe-dir/ok.tmp");
+
+    string toctouExternalDir = PutDir("toctou-external");
+    string toctouExternalFile = Put("toctou-external/target.tmp");
+    var origInfo = new FileInfo(toctouNestedFile);
+    File.SetCreationTimeUtc(toctouExternalFile, origInfo.CreationTimeUtc);
+    File.SetLastWriteTimeUtc(toctouExternalFile, origInfo.LastWriteTimeUtc);
+
+    var toctouScan = CacheScanner.ScanSystem([(CacheKind.SystemUserTemp, toctouRoot)], includeRecycleBin: false);
+    Assert(toctouScan.Files.Count == 2, "TOCTOU scan finds both nested and safe sibling files.");
+
+    Directory.Delete(toctouSubDir, recursive: true);
+    bool toctouJunctionCreated = TryCreateJunction(toctouSubDir, toctouExternalDir);
+    if (toctouJunctionCreated) createdJunctions.Add(toctouSubDir);
+    if (OperatingSystem.IsWindows())
+        Assert(toctouJunctionCreated, "NTFS directory junction must be created on Windows for TOCTOU verification.");
+
+    if (toctouJunctionCreated)
+    {
+        var toctouOutcome = CacheScanner.DeleteBatch(CacheTarget.System, toctouScan.Files, emptyRecycleBin: false);
+        Assert(toctouOutcome.RemovedFiles == 1 && toctouOutcome.SkippedFiles == 1,
+            $"TOCTOU batch delete expected 1 removed and 1 skipped, got {toctouOutcome.RemovedFiles} removed / {toctouOutcome.SkippedFiles} skipped.");
+        Assert(File.Exists(toctouExternalFile), "External file behind swapped intermediate junction MUST remain untouched.");
+        Assert(!File.Exists(toctouSafeFile), "Legitimate sibling file was deleted.");
+        Assert(!Directory.Exists(toctouSafeDir), "Empty physical sibling directory was pruned.");
+        Assert(Directory.Exists(toctouSubDir), "Swapped junction directory itself MUST be preserved and never pruned.");
+    }
+
+    // 8. Verified physical ReadOnly file & >260-char nested path deletion (004 T010)
+    string roRoot = PutDir("ro-root");
+    string roDir = PutDir("ro-root/git-objects");
+    string roFile = Put("ro-root/git-objects/pack.idx");
+    File.SetAttributes(roFile, File.GetAttributes(roFile) | FileAttributes.ReadOnly);
+    File.SetAttributes(roDir, File.GetAttributes(roDir) | FileAttributes.ReadOnly);
+
+    var roScan = CacheScanner.ScanSystem([(CacheKind.SystemUserTemp, roRoot)], includeRecycleBin: false);
+    Assert(roScan.Files.Count == 1, "ReadOnly file discovered.");
+    var roOutcome = CacheScanner.DeleteBatch(CacheTarget.System, roScan.Files, emptyRecycleBin: false);
+    Assert(roOutcome.RemovedFiles == 1 && roOutcome.SkippedFiles == 0, "Verified physical ReadOnly file deleted cleanly without admin.");
+    Assert(!File.Exists(roFile) && !Directory.Exists(roDir) && Directory.Exists(roRoot), "ReadOnly file and empty ReadOnly directory pruned while scan root preserved.");
+
+    string longRoot = PutDir("long-root");
+    string longCurrent = longRoot;
+    for (int depth = 0; depth < 8; depth++)
+        longCurrent = Path.Combine(longCurrent, $"nested_segment_{depth:D2}_abcdefghijklmnopqrstuvwxyz");
+    Directory.CreateDirectory(longCurrent);
+    string longFile = Path.Combine(longCurrent, "deep_cache_entry.tmp");
+    File.WriteAllText(longFile, "long-path-fixture");
+    Assert(longFile.Length > 260, $"Expected >260-char path, got length {longFile.Length}.");
+
+    var longScan = CacheScanner.ScanSystem([(CacheKind.SystemUserTemp, longRoot)], includeRecycleBin: false);
+    Assert(longScan.Files.Count == 1, "Long-path (>260 chars) file discovered.");
+    var longOutcome = CacheScanner.DeleteBatch(CacheTarget.System, longScan.Files, emptyRecycleBin: false);
+    Assert(longOutcome.RemovedFiles == 1 && longOutcome.SkippedFiles == 0 && longOutcome.PrunedDirectories >= 8,
+        $"Long-path file delete/prune failed: removed={longOutcome.RemovedFiles}, skipped={longOutcome.SkippedFiles}, pruned={longOutcome.PrunedDirectories}.");
+    Assert(!File.Exists(longFile) && Directory.Exists(longRoot), "Long-path file removed and scan root preserved.");
+
+    // 9. Cross-device Windows discovery & environment-variable override checks (004 T010)
+    var liveEnv = CacheEnvironment.Discover();
+    Assert(!string.IsNullOrWhiteSpace(liveEnv.SystemDriveRoot) && !string.IsNullOrWhiteSpace(liveEnv.SystemDriveLabel), "Live DeviceEnvironment discovers system drive.");
+    Assert(liveEnv.RecycleBinDrives.Count >= 1 && liveEnv.RecycleBinDrives[0].Equals(liveEnv.SystemDriveRoot, StringComparison.OrdinalIgnoreCase),
+        "Live RecycleBinDrives includes system drive first.");
+
+    Assert(CacheEnvironment.FormatDriveList(CacheEnvironment.OrderFixedDrives(["C:\\"], "C:\\")) == "C:", "Single-drive formatting.");
+    Assert(CacheEnvironment.FormatDriveList(CacheEnvironment.OrderFixedDrives(["E:\\", "D:\\", "C:\\", "d:\\"], "C:\\")) == "C:, D:, E:", "Multi-drive dedup & ordering.");
+    Assert(CacheEnvironment.FormatDriveList(CacheEnvironment.OrderFixedDrives(["C:\\", "D:\\", "E:\\"], "D:\\")) == "D:, C:, E:", "Non-C system drive prioritized first.");
+    Assert(CacheEnvironment.OrderFixedDrives([], "D:\\").SequenceEqual(["D:\\"]), "Empty drive list falls back to system drive.");
+
+    var nonCEnv = new DeviceEnvironment(
+        SystemDriveRoot: @"D:\",
+        SystemDriveLabel: "D:",
+        WindowsDir: @"D:\Windows",
+        ProgramDataDir: @"D:\ProgramData",
+        UserProfileDir: @"D:\Users\Dev",
+        RoamingAppDataDir: @"D:\Users\Dev\AppData\Roaming",
+        LocalAppDataDir: @"D:\Users\Dev\AppData\Local",
+        TempDir: @"E:\CustomTemp",
+        RecycleBinDrives: [@"D:\", @"E:\"]);
+
+    var nonCSystemRoots = CacheEnvironment.ResolveSystemRoots(nonCEnv);
+    Assert(!nonCSystemRoots.Any(entry => entry.Path.StartsWith(@"C:\", StringComparison.OrdinalIgnoreCase)), "Non-C Windows setup has zero hardcoded C:\\ paths.");
+    Assert(nonCSystemRoots.Count(entry => entry.Kind == CacheKind.SystemUserTemp) == 2, "Custom TEMP and LocalAppData\\Temp both included when distinct.");
+    Assert(nonCSystemRoots.Any(entry => entry.Kind == CacheKind.SystemWindowsTemp && entry.Path.Equals(@"D:\Windows\Temp", StringComparison.OrdinalIgnoreCase)), "Windows Temp uses dynamic WindowsDir.");
+    Assert(nonCSystemRoots.Any(entry => entry.Kind == CacheKind.SystemCrashAndWer && entry.Path.Equals(@"D:\ProgramData\Microsoft\Windows\WER", StringComparison.OrdinalIgnoreCase)), "WER uses dynamic ProgramDataDir.");
+
+    var sameTempEnv = nonCEnv with { TempDir = @"d:\users\dev\appdata\local\temp\" };
+    Assert(CacheEnvironment.ResolveSystemRoots(sameTempEnv).Count(entry => entry.Kind == CacheKind.SystemUserTemp) == 1,
+        "Identical TEMP and LocalAppData\\Temp deduplicated case-insensitively.");
+
+    var customEnvMap = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["CODEX_HOME"] = @"E:\CustomCodex",
+        ["NUGET_PACKAGES"] = @"E:\Caches\NuGetPkgs",
+        ["NUGET_HTTP_CACHE_PATH"] = @"E:\Caches\NuGetHttp",
+        ["NUGET_SCRATCH"] = @"E:\Caches\NuGetScratch",
+        ["NPM_CONFIG_CACHE"] = @"E:\Caches\NpmCache",
+        ["GRADLE_USER_HOME"] = @"E:\Caches\GradleHome",
+        ["PIP_CACHE_DIR"] = @"E:\Caches\PipCache"
+    };
+    var resolvedCodex = CacheEnvironment.ResolveCodexPaths(nonCEnv, key => customEnvMap.GetValueOrDefault(key));
+    Assert(resolvedCodex.Homes.Count == 2 && resolvedCodex.Homes[0].Equals(@"E:\CustomCodex", StringComparison.OrdinalIgnoreCase),
+        "CODEX_HOME override resolved alongside default .codex.");
+
+    var resolvedDev = CacheEnvironment.ResolveDeveloperRoots(nonCEnv, key => customEnvMap.GetValueOrDefault(key));
+    Assert(resolvedDev.Any(entry => entry.Kind == CacheKind.DevNuGet && entry.Path.Equals(@"E:\Caches\NuGetPkgs", StringComparison.OrdinalIgnoreCase)), "NUGET_PACKAGES override resolved.");
+    Assert(resolvedDev.Any(entry => entry.Kind == CacheKind.DevNuGet && entry.Path.Equals(@"E:\Caches\NuGetHttp", StringComparison.OrdinalIgnoreCase)), "NUGET_HTTP_CACHE_PATH override resolved.");
+    Assert(resolvedDev.Any(entry => entry.Kind == CacheKind.DevNuGet && entry.Path.Equals(@"E:\Caches\NuGetScratch", StringComparison.OrdinalIgnoreCase)), "NUGET_SCRATCH override resolved.");
+    Assert(resolvedDev.Any(entry => entry.Kind == CacheKind.DevNpm && entry.Path.Equals(@"E:\Caches\NpmCache", StringComparison.OrdinalIgnoreCase)), "NPM_CONFIG_CACHE override resolved.");
+    Assert(resolvedDev.Any(entry => entry.Kind == CacheKind.DevGradle && entry.Path.Equals(@"E:\Caches\GradleHome\caches", StringComparison.OrdinalIgnoreCase)), "GRADLE_USER_HOME scoped strictly to caches subfolder.");
+    Assert(!resolvedDev.Any(entry => entry.Path.Equals(@"E:\Caches\GradleHome", StringComparison.OrdinalIgnoreCase)), "Bare GRADLE_USER_HOME root is never scanned.");
+    Assert(resolvedDev.Any(entry => entry.Kind == CacheKind.DevPip && entry.Path.Equals(@"E:\Caches\PipCache", StringComparison.OrdinalIgnoreCase)), "PIP_CACHE_DIR override resolved.");
+
+    var dupAndInvalidEnvMap = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["CODEX_HOME"] = @"d:\users\dev\.codex\",
+        ["NUGET_PACKAGES"] = @"d:\users\dev\.nuget\packages\",
+        ["NUGET_HTTP_CACHE_PATH"] = "   ",
+        ["NUGET_SCRATCH"] = @"relative\scratch",
+        ["NPM_CONFIG_CACHE"] = @"C:\",
+        ["GRADLE_USER_HOME"] = @"D:\bad|path",
+        ["PIP_CACHE_DIR"] = @"D:\"
+    };
+    var dedupCodex = CacheEnvironment.ResolveCodexPaths(nonCEnv, key => dupAndInvalidEnvMap.GetValueOrDefault(key));
+    Assert(dedupCodex.Homes.Count == 1, "Duplicate CODEX_HOME matching default deduplicated.");
+    var safeDev = CacheEnvironment.ResolveDeveloperRoots(nonCEnv, key => dupAndInvalidEnvMap.GetValueOrDefault(key));
+    Assert(safeDev.Length == 8, $"Expected 8 default dev roots with invalid/bare-root/duplicate overrides ignored, got {safeDev.Length}.");
+
+    // Multi-home Codex scan test
+    string extraCodexHome = PutDir("home-override");
+    string extraCodexModel = Put("home-override/models_cache.json");
+    var multiCodexScan = CacheScanner.ScanCodex([extraCodexHome, home, extraCodexHome], []);
+    Assert(multiCodexScan.Files.Count == 2 && multiCodexScan.Files.Any(entry => entry.Path == extraCodexModel),
+        "Multi-home ScanCodex discovers models_cache.json from both homes without duplicates.");
+
+    Console.WriteLine($"Cache scanner & update checker checks passed. (junctionTest={junctionCreated}, toctouTest={toctouJunctionCreated}, {liveEnv.SystemDriveLabel} {cDrive.FreeBytes / (1024.0 * 1024 * 1024):N1} GB free)");
 }
 finally
 {
-    // Remove junction first if present so recursive delete never touches external-target unexpectedly
-    string junctionPath = Path.Combine(root, "agy-profile", "Cache", "linked-dir");
-    if (Directory.Exists(junctionPath))
+    // Remove junctions first so recursive delete never traverses external targets
+    foreach (string jPath in createdJunctions)
     {
-        try { Directory.Delete(junctionPath, recursive: false); } catch { }
+        if (Directory.Exists(jPath))
+        {
+            try { Directory.Delete(jPath, recursive: false); } catch { }
+        }
     }
+    ClearReadOnlyRecursive(root);
     Directory.Delete(root, recursive: true);
 }
 
@@ -259,6 +404,28 @@ string PutDir(string relative)
 
 static bool TryCreateJunction(string linkPath, string targetPath)
 {
+    if (OperatingSystem.IsWindows())
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit(5000);
+            if (proc is { ExitCode: 0 } && Directory.Exists(linkPath) &&
+                (File.GetAttributes(linkPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                return true;
+            }
+        }
+        catch { }
+    }
+
     try
     {
         Directory.CreateSymbolicLink(linkPath, targetPath);
@@ -268,6 +435,24 @@ static bool TryCreateJunction(string linkPath, string targetPath)
     {
         return false;
     }
+}
+
+static void ClearReadOnlyRecursive(string dirPath)
+{
+    if (!Directory.Exists(dirPath)) return;
+    try
+    {
+        foreach (string entry in Directory.EnumerateFileSystemEntries(dirPath))
+        {
+            FileAttributes attrs = File.GetAttributes(entry);
+            if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
+            if ((attrs & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(entry, attrs & ~FileAttributes.ReadOnly);
+            if ((attrs & FileAttributes.Directory) != 0)
+                ClearReadOnlyRecursive(entry);
+        }
+    }
+    catch { }
 }
 
 static void Assert(bool condition, string message)
