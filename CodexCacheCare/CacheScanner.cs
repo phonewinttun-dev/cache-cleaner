@@ -60,8 +60,6 @@ internal static class CacheScanner
     private const uint SherbNoSound = 0x00000004;
     private const int HResultUnexpected = unchecked((int)0x8000FFFF);
 
-    internal static readonly string[] RecycleBinDrives = ["C:\\", "D:\\"];
-
     private static readonly string[] DesktopFolders =
         ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"];
 
@@ -115,6 +113,13 @@ internal static class CacheScanner
         string codexHome,
         string[] profiles,
         IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default) =>
+        ScanCodex([codexHome], profiles, progress, cancellationToken);
+
+    internal static ScanResult ScanCodex(
+        IEnumerable<string> codexHomes,
+        string[] profiles,
+        IProgress<OperationProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         var result = new ScanResult([], []);
@@ -142,8 +147,13 @@ internal static class CacheScanner
             });
         }
 
-        string modelPath = Path.Combine(codexHome, "models_cache.json");
-        AddSingleFile(ctx, modelPath, codexHome, CacheKind.Models);
+        foreach (string home in codexHomes.Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            ctx.Token.ThrowIfCancellationRequested();
+            string modelPath = Path.Combine(home, "models_cache.json");
+            AddSingleFile(ctx, modelPath, home, CacheKind.Models);
+        }
+
         ctx.Report("Scan complete", force: true);
         return result;
     }
@@ -242,7 +252,8 @@ internal static class CacheScanner
         IEnumerable<(CacheKind Kind, string Path)> roots,
         bool includeRecycleBin = true,
         IProgress<OperationProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? recycleBinDrives = null)
     {
         var result = new ScanResult([], []);
         var ctx = new ScanContext(result, progress, cancellationToken);
@@ -257,7 +268,7 @@ internal static class CacheScanner
         if (includeRecycleBin)
         {
             ctx.Token.ThrowIfCancellationRequested();
-            recycleBin = QueryRecycleBin(RecycleBinDrives);
+            recycleBin = QueryRecycleBin(recycleBinDrives ?? CacheEnvironment.DiscoverFixedDrives());
         }
 
         ctx.Report("Scan complete", force: true);
@@ -372,22 +383,22 @@ internal static class CacheScanner
         }
     }
 
-    internal static void Delete(CacheFile entry)
-    {
-        EnsurePhysicalPath(entry.Path);
-        DeleteVerifiedFile(entry);
-    }
+    internal static void Delete(CacheFile entry) => DeleteVerifiedFile(entry);
 
     private static void DeleteVerifiedFile(CacheFile entry)
     {
+        EnsurePhysicalPath(entry.Path);
         var file = new FileInfo(entry.Path);
         if (!file.Exists)
             throw new FileNotFoundException("The file no longer exists.", entry.Path);
-        if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
+        FileAttributes attrs = file.Attributes;
+        if ((attrs & FileAttributes.ReparsePoint) != 0)
             throw new IOException("Linked paths are excluded.");
         if (file.Length != entry.Bytes || file.CreationTimeUtc != entry.Created ||
             file.LastWriteTimeUtc != entry.Modified)
             throw new IOException("The file changed after scanning.");
+        if ((attrs & FileAttributes.ReadOnly) != 0)
+            file.Attributes = attrs & ~FileAttributes.ReadOnly;
         file.Delete();
     }
 
@@ -396,7 +407,8 @@ internal static class CacheScanner
         IReadOnlyList<CacheFile> files,
         bool emptyRecycleBin = false,
         IProgress<OperationProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? recycleBinDrives = null)
     {
         if (target is CacheTarget.Antigravity or CacheTarget.Codex && IsTargetRunning(target))
             return new CleanupOutcome(true, false, 0, 0, 0, 0, 0, false);
@@ -410,8 +422,6 @@ internal static class CacheScanner
         bool recycleBinEmptied = false;
         long lastReportMs = Environment.TickCount64;
 
-        var verifiedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var failedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var dirsToPrune = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         for (int i = 0; i < files.Count; i++)
@@ -423,29 +433,6 @@ internal static class CacheScanner
             }
 
             var entry = files[i];
-            if (!verifiedRoots.Contains(entry.RootPath))
-            {
-                if (failedRoots.Contains(entry.RootPath))
-                {
-                    skippedFiles++;
-                    skippedBytes += entry.Bytes;
-                    continue;
-                }
-
-                try
-                {
-                    EnsurePhysicalPath(entry.RootPath);
-                    verifiedRoots.Add(entry.RootPath);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException or DirectoryNotFoundException)
-                {
-                    failedRoots.Add(entry.RootPath);
-                    skippedFiles++;
-                    skippedBytes += entry.Bytes;
-                    continue;
-                }
-            }
-
             try
             {
                 DeleteVerifiedFile(entry);
@@ -455,7 +442,7 @@ internal static class CacheScanner
                 if (!string.IsNullOrEmpty(parent))
                     dirsToPrune.TryAdd(parent, entry.RootPath);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException or DirectoryNotFoundException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException or DirectoryNotFoundException or PathTooLongException)
             {
                 skippedFiles++;
                 skippedBytes += entry.Bytes;
@@ -475,7 +462,7 @@ internal static class CacheScanner
         if (!cancelled && emptyRecycleBin)
         {
             progress?.Report(new OperationProgress("Emptying Recycle Bin", files.Count, files.Count, removedBytes));
-            recycleBinEmptied = EmptyRecycleBin(RecycleBinDrives);
+            recycleBinEmptied = EmptyRecycleBin(recycleBinDrives ?? CacheEnvironment.DiscoverFixedDrives());
         }
 
         if (!cancelled && dirsToPrune.Count > 0)
@@ -511,24 +498,28 @@ internal static class CacheScanner
         }
 
         int pruned = 0;
-        foreach (string dir in allCandidates.Keys.OrderByDescending(static d => d.Length))
+        foreach (string dir in allCandidates.Keys.OrderByDescending(static dirPath => dirPath.Length))
         {
             if (cancellationToken.IsCancellationRequested)
                 break;
             try
             {
                 if (!Directory.Exists(dir)) continue;
-                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+                EnsurePhysicalPath(dir);
+                FileAttributes attrs = File.GetAttributes(dir);
+                if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(dir, attrs & ~FileAttributes.ReadOnly);
                 Directory.Delete(dir, recursive: false);
                 pruned++;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException or PathTooLongException) { }
         }
 
         return pruned;
     }
 
-    internal static RecycleBinStats QueryRecycleBin(params string[] drives)
+    internal static RecycleBinStats QueryRecycleBin(IReadOnlyList<string> drives)
     {
         if (!OperatingSystem.IsWindows())
             return new RecycleBinStats(0, 0);
@@ -550,7 +541,7 @@ internal static class CacheScanner
         return new RecycleBinStats(totalItems, totalBytes);
     }
 
-    internal static bool EmptyRecycleBin(params string[] drives)
+    internal static bool EmptyRecycleBin(IReadOnlyList<string> drives)
     {
         if (!OperatingSystem.IsWindows())
             return false;
@@ -608,8 +599,9 @@ internal static class CacheScanner
 
     private static void EnsurePhysicalPath(string path)
     {
+        string fullPath = Path.GetFullPath(path);
         var ancestors = new Stack<string>();
-        for (string? part = path; part is not null; part = Path.GetDirectoryName(part))
+        for (string? part = fullPath; part is not null; part = Path.GetDirectoryName(part))
             ancestors.Push(part);
 
         foreach (string part in ancestors)
