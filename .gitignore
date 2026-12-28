@@ -2,5 +2,8 @@
 **/obj/
 .vs/
 portable/
+target/
+CacheCare-portable-x64.zip
+SHA256SUMS.txt
 *.user
 .agents
