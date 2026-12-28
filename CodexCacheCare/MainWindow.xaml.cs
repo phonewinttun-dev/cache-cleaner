@@ -341,7 +341,7 @@ public sealed partial class MainWindow : Window
 
             case CacheTarget.Codex:
                 var codex = CacheEnvironment.ResolveCodexPaths(env);
-                return CacheScanner.ScanCodex(codex.Homes, codex.Profiles.ToArray(), progress, cancellationToken);
+                return CacheScanner.ScanCodex(codex.Homes, codex.Profiles, progress, cancellationToken);
 
             case CacheTarget.Developer:
                 return CacheScanner.ScanDeveloper(
