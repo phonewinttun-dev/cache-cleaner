@@ -175,9 +175,10 @@ try
     Assert(File.Exists(nugetFile), "Cancelled delete preserves files.");
 
     // 5. Drive space info sanity check (T020)
-    var cDrive = CacheScanner.GetDriveSpace("C");
-    Assert(cDrive.TotalBytes > 0 && cDrive.FreeBytes >= 0 && cDrive.UsedBytes >= 0 && cDrive.UsedPercent >= 0 && cDrive.UsedPercent <= 100,
-        "GetDriveSpace(\"C\") returns valid storage metrics.");
+    var liveEnv = CacheEnvironment.Discover();
+    var sysDrive = CacheScanner.GetDriveSpace(liveEnv.SystemDriveRoot);
+    Assert(sysDrive.TotalBytes > 0 && sysDrive.FreeBytes >= 0 && sysDrive.UsedBytes >= 0 && sysDrive.UsedPercent >= 0 && sysDrive.UsedPercent <= 100,
+        $"GetDriveSpace(\"{liveEnv.SystemDriveRoot}\") returns valid storage metrics.");
 
     // 6. UpdateChecker offline checks (003-auto-update-checker T005 & T008)
     Assert(UpdateChecker.TryParseVersion("v1.1.1", out var v111) && v111 == new Version(1, 1, 1, 0), "Parses v1.1.1 tag.");
@@ -295,7 +296,6 @@ try
     Assert(!File.Exists(longFile) && Directory.Exists(longRoot), "Long-path file removed and scan root preserved.");
 
     // 9. Cross-device Windows discovery & environment-variable override checks (004 T010)
-    var liveEnv = CacheEnvironment.Discover();
     Assert(!string.IsNullOrWhiteSpace(liveEnv.SystemDriveRoot) && !string.IsNullOrWhiteSpace(liveEnv.SystemDriveLabel), "Live DeviceEnvironment discovers system drive.");
     Assert(liveEnv.RecycleBinDrives.Count >= 1 && liveEnv.RecycleBinDrives[0].Equals(liveEnv.SystemDriveRoot, StringComparison.OrdinalIgnoreCase),
         "Live RecycleBinDrives includes system drive first.");
@@ -307,7 +307,6 @@ try
 
     var nonCEnv = new DeviceEnvironment(
         SystemDriveRoot: @"D:\",
-        SystemDriveLabel: "D:",
         WindowsDir: @"D:\Windows",
         ProgramDataDir: @"D:\ProgramData",
         UserProfileDir: @"D:\Users\Dev",
@@ -315,6 +314,7 @@ try
         LocalAppDataDir: @"D:\Users\Dev\AppData\Local",
         TempDir: @"E:\CustomTemp",
         RecycleBinDrives: [@"D:\", @"E:\"]);
+    Assert(nonCEnv.SystemDriveLabel == "D:", "SystemDriveLabel derives from SystemDriveRoot.");
 
     var nonCSystemRoots = CacheEnvironment.ResolveSystemRoots(nonCEnv);
     Assert(!nonCSystemRoots.Any(entry => entry.Path.StartsWith(@"C:\", StringComparison.OrdinalIgnoreCase)), "Non-C Windows setup has zero hardcoded C:\\ paths.");
@@ -337,7 +337,7 @@ try
         ["PIP_CACHE_DIR"] = @"E:\Caches\PipCache"
     };
     var resolvedCodex = CacheEnvironment.ResolveCodexPaths(nonCEnv, key => customEnvMap.GetValueOrDefault(key));
-    Assert(resolvedCodex.Homes.Count == 2 && resolvedCodex.Homes[0].Equals(@"E:\CustomCodex", StringComparison.OrdinalIgnoreCase),
+    Assert(resolvedCodex.Homes.Length == 2 && resolvedCodex.Homes[0].Equals(@"E:\CustomCodex", StringComparison.OrdinalIgnoreCase),
         "CODEX_HOME override resolved alongside default .codex.");
 
     var resolvedDev = CacheEnvironment.ResolveDeveloperRoots(nonCEnv, key => customEnvMap.GetValueOrDefault(key));
@@ -360,7 +360,7 @@ try
         ["PIP_CACHE_DIR"] = @"D:\"
     };
     var dedupCodex = CacheEnvironment.ResolveCodexPaths(nonCEnv, key => dupAndInvalidEnvMap.GetValueOrDefault(key));
-    Assert(dedupCodex.Homes.Count == 1, "Duplicate CODEX_HOME matching default deduplicated.");
+    Assert(dedupCodex.Homes.Length == 1, "Duplicate CODEX_HOME matching default deduplicated.");
     var safeDev = CacheEnvironment.ResolveDeveloperRoots(nonCEnv, key => dupAndInvalidEnvMap.GetValueOrDefault(key));
     Assert(safeDev.Length == 8, $"Expected 8 default dev roots with invalid/bare-root/duplicate overrides ignored, got {safeDev.Length}.");
 
@@ -371,7 +371,7 @@ try
     Assert(multiCodexScan.Files.Count == 2 && multiCodexScan.Files.Any(entry => entry.Path == extraCodexModel),
         "Multi-home ScanCodex discovers models_cache.json from both homes without duplicates.");
 
-    Console.WriteLine($"Cache scanner & update checker checks passed. (junctionTest={junctionCreated}, toctouTest={toctouJunctionCreated}, {liveEnv.SystemDriveLabel} {cDrive.FreeBytes / (1024.0 * 1024 * 1024):N1} GB free)");
+    Console.WriteLine($"Cache scanner & update checker checks passed. (junctionTest={junctionCreated}, toctouTest={toctouJunctionCreated}, {liveEnv.SystemDriveLabel} {sysDrive.FreeBytes / (1024.0 * 1024 * 1024):N1} GB free)");
 }
 finally
 {
