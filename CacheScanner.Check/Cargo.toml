@@ -1,0 +1,12 @@
+[package]
+name = "cache_scanner_check"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "cache_scanner_check"
+path = "src/main.rs"
+
+[dependencies]
+codex_cache_care = { path = "../CodexCacheCare" }
+sha2 = "0.10"
